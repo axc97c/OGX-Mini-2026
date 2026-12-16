@@ -1,5 +1,7 @@
 # OGX-Mini 2026
 
+> **Fork note (axc97c):** this fork adds the RetroAutomation controller bridge, a standalone Pico 2 W firmware in [`Firmware/RP2040/bridge`](Firmware/RP2040/bridge/README.md). Everything else is upstream OGX-Mini-2026, unchanged.
+
 **Support development** — If this firmware helps you, consider **[donating on Ko-fi](https://ko-fi.com/megacadedev)**. Donations fund hardware I can test on (see [Support policy](#support-policy)).
 
 ---

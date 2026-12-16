@@ -28,6 +28,8 @@ Standalone Pico SDK project inside our fork of OGX-Mini-2026; it doesn't change 
 
 ## Commands
 
+**Source of truth:** RetroAutomation `README.md` §6 ("Pico bridge interface"), which also defines the launch frame, the launch handshake and the opto lane assignments. This section is a copy for working on the firmware: change the interface there first, then here.
+
 TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` for status, or `err <reason>`. LAN only, no auth. One client at a time: a new connection replaces the old one. Names are case-insensitive.
 
 | Command | Meaning |

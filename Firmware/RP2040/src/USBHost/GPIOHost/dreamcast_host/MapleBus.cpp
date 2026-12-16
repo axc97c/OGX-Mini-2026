@@ -9,8 +9,12 @@
 #include <hardware/gpio.h>
 #include <cstring>
 
+#ifndef MAPLE_OUT_PIO
 #define MAPLE_OUT_PIO pio0
+#endif
+#ifndef MAPLE_IN_PIO
 #define MAPLE_IN_PIO  pio1
+#endif
 
 static MapleBus* s_bus_for_write_irq = nullptr;
 static MapleBus* s_bus_for_read_irq  = nullptr;
@@ -74,14 +78,14 @@ MapleBus::MapleBus(uint32_t pinA, int32_t dirPin, bool dirOutHigh)
     /* One bus per host: register for IRQ */
     if (!s_bus_for_write_irq) {
         s_bus_for_write_irq = this;
-        irq_set_exclusive_handler(PIO0_IRQ_0, maple_write_irq_handler);
-        irq_set_enabled(PIO0_IRQ_0, true);
+        irq_set_exclusive_handler(pio_get_irq_num(MAPLE_OUT_PIO, 0), maple_write_irq_handler);
+        irq_set_enabled(pio_get_irq_num(MAPLE_OUT_PIO, 0), true);
         pio_set_irq0_source_enabled(MAPLE_OUT_PIO, pis_interrupt0, true);
     }
     if (!s_bus_for_read_irq) {
         s_bus_for_read_irq = this;
-        irq_set_exclusive_handler(PIO1_IRQ_0, maple_read_irq_handler);
-        irq_set_enabled(PIO1_IRQ_0, true);
+        irq_set_exclusive_handler(pio_get_irq_num(MAPLE_IN_PIO, 0), maple_read_irq_handler);
+        irq_set_enabled(pio_get_irq_num(MAPLE_IN_PIO, 0), true);
         pio_set_irq0_source_enabled(MAPLE_IN_PIO, pis_interrupt0, true);
     }
 
@@ -346,4 +350,15 @@ MapleBus::Status MapleBus::processEvents(uint64_t currentTimeUs) {
         mCurrentPhase = Phase::IDLE;
     }
     return st;
+}
+
+void MapleBus::stop() {
+    pio_sm_set_enabled(MAPLE_OUT_PIO, mSmOut, false);
+    pio_sm_set_enabled(MAPLE_IN_PIO, mSmIn, false);
+    dma_channel_abort(mDmaWriteChannel);
+    dma_channel_abort(mDmaReadChannel);
+    setDirection(false);
+    gpio_disable_pulls(mPinA);
+    gpio_disable_pulls(mPinB);
+    mCurrentPhase = Phase::IDLE;
 }

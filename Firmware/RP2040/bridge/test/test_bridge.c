@@ -3,6 +3,7 @@
 #include <string.h>
 #include "command.h"
 #include "n64_pak.h"
+#include "ps2_rumble.h"
 
 static int failures, checks;
 #define CHECK(cond) do { checks++; if (!(cond)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
@@ -102,6 +103,40 @@ static void test_raw(void) {
     expect_err("raw n64 0F00A0200");
     expect_err("raw n64 0F00A0ZZ");
     expect_err("raw n64");
+    CHECK(parse_ok("raw switch 000000000880000880").report_len == 9);
+}
+
+static void test_switch(void) {
+    /* Pro Controller input: buttons x3 (right, shared, left incl. d-pad), left stick, right stick, each stick
+     * two 12-bit values packed little endian (0x800 = centre). */
+    command_t c = parse_ok("press switch a home up lx=127 ry=-128");
+    CHECK(c.console == CON_SWITCH && c.report_len == 9);
+    CHECK_BYTES(c.report, 0x08, 0x10, 0x02, 0xF0, 0x0F, 0x80, 0x00, 0x08, 0x00);
+    c = parse_ok("press switch y x b r zr minus plus r3 l3 capture down right left l zl");
+    CHECK_BYTES(c.report, 0xC7, 0x2F, 0xCD, 0x00, 0x08, 0x80, 0x00, 0x08, 0x80);
+    CHECK_BYTES(parse_ok("press switch ly=127 rx=-1").report + 3, 0x00, 0x08, 0xFF, 0xF0, 0x07, 0x80);
+    expect_err("press switch cross");
+    expect_err("press switch lx=128");
+
+    c = parse_ok("usb on");
+    CHECK(c.kind == CMD_USB && c.usb_on);
+    c = parse_ok("usb off");
+    CHECK(c.kind == CMD_USB && !c.usb_on);
+    expect_err("usb");
+    expect_err("usb maybe");
+    CHECK(parse_ok("release switch").console == CON_SWITCH);
+}
+
+static void test_ps2_rumble(void) {
+    /* 0x4D maps poll command bytes to motors: 0x00 = small motor (on when bit 0 set), 0x01 = large (PWM). */
+    const uint8_t map[6] = {0x00, 0x01, 0xFF, 0xFF, 0xFF, 0xFF};
+    CHECK(ps2_motor_on(map, 0, 0x01));
+    CHECK(!ps2_motor_on(map, 0, 0x00));
+    CHECK(!ps2_motor_on(map, 0, 0xFE));
+    CHECK(ps2_motor_on(map, 1, 0x40));
+    CHECK(!ps2_motor_on(map, 1, 0x00));
+    CHECK(!ps2_motor_on(map, 2, 0xFF));
+    CHECK(!ps2_motor_on(map, 6, 0xFF));
 }
 
 /* Reference CRC: polynomial 0x85 by long division of the message with 8 zero bits appended. */
@@ -153,6 +188,8 @@ int main(void) {
     test_press_ps2();
     test_press_dc();
     test_raw();
+    test_switch();
+    test_ps2_rumble();
     test_n64_pak();
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

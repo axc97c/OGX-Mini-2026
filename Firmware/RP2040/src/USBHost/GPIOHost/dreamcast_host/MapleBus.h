@@ -55,6 +55,9 @@ public:
 
     bool isBusy() const { return mCurrentPhase != Phase::IDLE; }
 
+    /** Abort any transfer and release the lines (inputs, no pulls). The bus can be used again afterwards. */
+    void stop();
+
 private:
     bool lineCheck();
     void setDirection(bool output);

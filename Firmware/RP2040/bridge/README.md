@@ -1,22 +1,29 @@
 # RetroAutomation controller bridge (Pico 2 W)
 
-A Pico 2 W that the RetroAutomation launch service drives over Wi-Fi. It is a **virtual controller + button presser**, not a game launcher: the service decides what to press (including the magic launch frame the patched menus look for, RetroAutomation `README.md` §6) and watches for the menu's rumble ack. It also pulses the PC817 opto board (console power/reset buttons) and senses whether N64, PS2 and Dreamcast are powered.
+A Pico 2 W that the RetroAutomation launch service drives over Wi-Fi. It is a **virtual controller + button presser**, not a game launcher: the service decides what to press (including the magic launch frame the patched menus look for, RetroAutomation `README.md` §6) and watches for the menu's rumble ack. It also pulses the PC817 opto board (console power/reset buttons), senses whether N64, PS2 and Dreamcast are powered, and can appear as a wired Switch Pro Controller to wake a docked Switch.
 
-Standalone Pico SDK project inside our fork of OGX-Mini-2026; it doesn't touch OGX's own build.
+Standalone Pico SDK project inside our fork of OGX-Mini-2026; it doesn't change OGX's own build (the only shared-file edit is a backwards-compatible tweak to `MapleBus`, below).
 
-**Status (16 Dec 2026):** first slice built, **not yet run on hardware**. Working in software: TCP commands, opto lanes 1–8, power-sense, N64 port 4 (standard pad + virtual rumble pak, rumble counter). Not yet: PS2, Dreamcast, Switch.
+**Status (16 Dec 2026): built, not yet run on hardware.** All four controllers, 8 opto lanes, power-sense and the TCP interface are in this first slice:
+
+| Output | Port | Code | Ack counter |
+|---|---|---|---|
+| N64 | port 4 | new joybus PIO + standard pad + virtual rumble pak | rumble-pak write |
+| PS2 | port 2 | OGX's PS1PS2 driver (DualShock, analog) | motor on (after the console maps motors with 0x4D) |
+| Dreamcast | port D | OGX's MapleBus + controller + virtual vibration pack | vibration command |
+| Switch | Pico USB → dock | OGX's Pro Controller emulation (C port, no IMU/HD rumble) | – (wake only) |
 
 ## Decisions (agreed 16 Dec 2026)
 
 | # | Decision |
 |---|---|
-| 1 | Lives in our fork of OGX-Mini-2026 ([axc97c/OGX-Mini-2026](https://github.com/axc97c/OGX-Mini-2026)) so its PS2, Dreamcast and Switch Pro drivers can be reused for the later consoles. The N64 joybus code is new: OGX's bit-bangs reception and ignores rumble-pak reads/writes, which the ack needs. |
+| 1 | Lives in our fork of OGX-Mini-2026 ([axc97c/OGX-Mini-2026](https://github.com/axc97c/OGX-Mini-2026)), reusing its PS2, Dreamcast and Switch Pro drivers. The N64 joybus code is new: OGX's bit-bangs reception and ignores rumble-pak reads/writes, which the ack needs. |
 | 2 | Board: **Pico 2 W** (RP2350, `PICO_BOARD=pico2_w`): 3 PIO blocks (96 instructions). A Pico W (64) can't hold Wi-Fi + the Dreamcast programs. |
 | 3 | Interface: plain-text lines over TCP, **controller-level** commands ("on N64 press these buttons for X ms"), named-button and raw-byte forms. |
-| 4 | **One controller at a time, enabled on command.** All consoles stay wired; a press loads that console's PIO program and the port answers polls; when the press ends the program is unloaded and the pins go high-Z (the console sees an empty port). All three resident at once doesn't fit: N64 15 + PS2 18 + DC 58 (two programs of 29, each needing most of a 32-instruction block) + Wi-Fi ~10 ≈ 100 instructions vs 96, and OGX's drivers each own core 1. Opto lanes, Wi-Fi and USB don't use console PIO and are always available. |
+| 4 | **One wired controller at a time, enabled on command.** N64, PS2 and Dreamcast stay wired; a press loads that console's PIO program and the port answers polls; when the press ends the port goes silent and the pins go high-Z (the console sees an empty port). All three can't be resident at once (N64 14 + PS2 14 + Dreamcast 58 + Wi-Fi ≤7 instructions, and each driver owns core 1). The Switch pad, opto lanes and Wi-Fi don't use console PIO and are always available. |
 | 5 | **Power-sense** (controller-port supply pin → GPIO) on N64, PS2 and Dreamcast: shown in `status` and used as a guard (no press on a powered-off console; a press ends if the console turns off). Other consoles' state comes from LAN checks. |
 | 6 | All 8 opto lanes driven directly from GPIO. |
-| 7 | Switch (later): the Pico appears as a **wired Pro Controller** on the dock's USB only long enough to wake the Switch, then soft-disconnects. Whether that wakes a sleeping docked Switch is still to test. |
+| 7 | Switch: the Pico appears as a **wired Pro Controller** on the dock's USB only while needed (`usb on` … `usb off`, a software detach). A press while the host is suspended sends a USB remote wakeup; whether that wakes a sleeping docked Switch is the thing to test. |
 | 8 | Hardware on **stripboard**: Pico in header sockets, one JST-XH connector per cable with a unique pin count (N64 3, Dreamcast 4, PS2 7, opto 10, power 2) so cables can't be swapped. |
 
 ## Commands
@@ -26,13 +33,16 @@ TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` 
 | Command | Meaning |
 |---|---|
 | `ping` | → `pong` |
-| `status` | → `ok active=n64 rumble=n64:3,ps2:0,dc:0 power=n64:on,ps2:off,dc:off opto=1` |
-| `press <console> [buttons…] [axis=N…] [ms=N]` | Answer that console's polls with these held for `ms` (default 100, max 60000), then go silent. A new press replaces the current one (on any console). `press n64 ms=5000` = neutral pad plugged in for 5 s. |
-| `raw <console> <hex> [ms=N]` | Same, with the exact poll-reply bytes: N64 4 bytes, PS2 6, DC 8 (layouts below). |
+| `status` | → `ok active=n64 rumble=n64:3,ps2:0,dc:0 power=n64:on,ps2:off,dc:off usb=mounted opto=1` |
+| `press <console> [buttons…] [axis=N…] [ms=N]` | Hold these for `ms` (default 100, max 60000), then release. Wired consoles (`n64`, `ps2`, `dc`): the port answers polls only during the press, and a press on another wired console replaces it. `switch`: needs `usb on`; the pad returns to neutral but stays attached. `press n64 ms=5000` = neutral pad plugged in for 5 s. |
+| `raw <console> <hex> [ms=N]` | Same, with the exact report bytes (layouts below). |
 | `release <console>` | End the press now. |
+| `usb on` / `usb off` | Attach / detach the Switch Pro Controller on the Pico's USB port. |
 | `pulse <lane 1–8> <ms>` | Opto pulse, max 2000 ms. Lanes can overlap. |
 
-Errors include `console off` (power-sense low), `not implemented yet` (PS2/DC for now), `unknown button`, `axis out of range`, `bad ms`.
+`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense; `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing.
+
+Errors include `console off` (power-sense low), `usb off`, `unknown button`, `axis out of range`, `bad ms`.
 
 **Buttons and axes**
 
@@ -41,8 +51,9 @@ Errors include `console off` (power-sense low), `not implemented yet` (PS2/DC fo
 | `n64` | `A B Z START DU DD DL DR L R CU CD CL CR` | `x y` −128..127 | buttons1, buttons2, x, y |
 | `ps2` | `SELECT L3 R3 START UP RIGHT DOWN LEFT L2 R2 L1 R1 TRIANGLE CIRCLE CROSS SQUARE` | `lx ly rx ry` −128..127 (0 = centre) | buttons ×2 (active low), RX, RY, LX, LY |
 | `dc` | `A B C D X Y Z START UP DOWN LEFT RIGHT` | `x y x2 y2` −128..127, `lt rt` 0..255 | buttons ×2 (LE, active low), RT, LT, X, Y, X2, Y2 |
+| `switch` | `A B X Y L R ZL ZR MINUS PLUS HOME CAPTURE L3 R3 UP DOWN LEFT RIGHT` | `lx ly rx ry` −128..127 (12-bit, 0x800 + v×16) | buttons ×3, left stick ×3, right stick ×3 |
 
-**Rumble counter**: counts rumble-on writes since boot (N64: rumble-pak write of nonzero data to 0xC000). The service reads `status` before and after a launch frame; an increase is the menu's ack. The N64 port reports a pak inserted, and pak reads at 0x8000 return the rumble-pak ID (0x80).
+**Rumble counters** (the patched menus' launch ack): N64 counts rumble-pak writes of nonzero data to 0xC000 (the port reports a pak inserted; reads at 0x8000 return the rumble-pak ID 0x80). PS2 counts a motor turning on (off → on) in the poll command bytes, using the motor map the console set with command 0x4D, so the OPL patch must enable the actuators (libpad `padSetActAlign`). Dreamcast counts vibration-pack SET_CONDITION commands with a nonzero effect; the port reports a vibration pack as sub-peripheral 1 (its device-info values are unverified against a real pack). The service reads `status` before and after a launch frame; an increase is the ack.
 
 Example launch from the service (frame bits illustrative; the service computes them per RetroAutomation §6):
 ```
@@ -52,67 +63,93 @@ status                                          -> repeat until the count goes u
 release n64
 ```
 
+Example Switch wake: `usb on`, wait for `usb=mounted` or `usb=suspended`, `press switch HOME ms=300`, check the TV/HA, then `usb off`.
+
 ## Pinout (Pico 2 W)
 
-GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 100 kΩ pull-down** (the RP2350's internal pull-down can latch an input at ~2 V, erratum E9).
+GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 100 kΩ pull-down** (the RP2350's internal pull-down can latch an input at ~2 V, erratum E9). Data lines need no extra resistors (OGX wires them direct). Plug pin numbers are from OGX's [GPIO pinout doc](../docs/GPIO_Output_Pinout_and_Mappings.md); confirm with a multimeter on each cut cable.
 
-| GPIO | Use | Connector |
-|---|---|---|
-| GP0 / GP1 | UART debug TX / RX (115200) | header |
-| GP2 | N64 data (port 4), direct, no pull-up (console has it) | N64, 3-pin: data, 3.3 V sense, GND |
-| GP3 | N64 power-sense: port 3.3 V → 1 kΩ → GP3, 100 kΩ to GND | N64 |
-| GP4–GP8 | PS2 port 2: DAT, CMD, SEL(ATT), CLK, ACK (later) | PS2, 7-pin: DAT, CMD, SEL, CLK, ACK, 3.3 V sense, GND |
-| GP9 | PS2 power-sense: **3.3 V pin 5** → 1 kΩ, 100 kΩ to GND. **Never** pin 3 (~7.6 V motor). | PS2 |
-| GP10 / GP11 | Dreamcast port D: SDCKA / SDCKB (later; must be consecutive) | DC, 4-pin: A, B, 5 V sense, GND |
-| GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 20 kΩ to GND (divider, ~3.3 V) | DC |
-| GP16–GP22, GP26 | Opto lanes 1–8: 1 N64 reset, 2 PS2 power, 3 OG Xbox power, 4 Wii, 5 Wii U, 6 Retro PC, 7–8 spare | Opto, 10-pin: lanes 1–8, VCC, GND |
-| GP13–15, 27, 28 | Spare | |
-| VSYS / GND | 5 V from the always-on USB PSU (check the Pico 2 W datasheet's recommended diode for a VSYS supply) | Power, 2-pin |
-| USB | Kept free for the Switch dock (stdio is on UART) | |
+| GPIO | Use | Plug pin | Connector |
+|---|---|---|---|
+| GP0 / GP1 | UART debug TX / RX (115200) | | header |
+| GP2 | N64 data (port 4) | 2 | N64, 3-pin: data, 3.3 V sense, GND |
+| GP3 | N64 power-sense: 3.3 V → 1 kΩ → GP3, 100 kΩ to GND | 1 (3.3 V), GND = 3 | N64 |
+| GP4 | PS2 DAT (port 2) | 1 | PS2, 7-pin: DAT, CMD, SEL, CLK, ACK, 3.3 V sense, GND |
+| GP5 | PS2 CMD | 2 | PS2 |
+| GP6 | PS2 SEL (ATT) | 6 | PS2 |
+| GP7 | PS2 CLK | 7 | PS2 |
+| GP8 | PS2 ACK | 9 | PS2 |
+| GP9 | PS2 power-sense: 3.3 V → 1 kΩ, 100 kΩ to GND. **Never** pin 3 (~7.6 V motor). | 5 (3.3 V), GND = 4 | PS2 |
+| GP10 / GP11 | Dreamcast SDCKA / SDCKB (port D, must be consecutive) | 1 / 5 | DC, 4-pin: A, B, 5 V sense, GND |
+| GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 20 kΩ to GND (divider, ~3.3 V) | 2 (5 V), GND = 3 | DC |
+| GP16–GP22, GP26 | Opto lanes 1–8: 1 N64 reset, 2 PS2 power, 3 OG Xbox power, 4 Wii, 5 Wii U, 6 Retro PC, 7–8 spare | | Opto, 10-pin: lanes 1–8, VCC, GND |
+| GP13–15, 27, 28 | Spare | | |
+| VSYS / GND | 5 V from the always-on USB PSU, through a Schottky diode (the dock also feeds VBUS when the USB cable is in; check the Pico 2 W datasheet's "powering" section) | | Power, 2-pin |
+| USB | Switch dock (Pro Controller). Debug log is on UART. | | micro-USB cable |
 
-Opto polarity defaults to active-high (GPIO high = button pressed). If the board's inputs turn out active-low, build with `-DOPTO_ACTIVE_HIGH=0` (add to `target_compile_definitions`).
+PIO use: Wi-Fi claims PIO0 at boot (≤7 instructions); N64 (14) or PS2 (14) load into whichever block has room; Dreamcast's Maple programs (29 + 29) are pinned to PIO1/PIO2 and stay loaded after first use (IRQs on core 0). Opto polarity defaults to active-high (GPIO high = button pressed); if the board's inputs are active-low, build with `-DOPTO_ACTIVE_HIGH=0` (add to `target_compile_definitions`).
 
 ## Build and test
 
-Everything runs in Docker (`Dockerfile`: Ubuntu 24.04, ARM GCC 13, Pico SDK 2.1.0, picotool). From `Firmware/RP2040/bridge` in PowerShell:
+Everything runs in Docker (`Dockerfile`: Ubuntu 24.04, ARM GCC 13, Pico SDK 2.1.0, picotool). The firmware build also compiles OGX's `MapleBus`, so mount `Firmware/RP2040`. From `Firmware/RP2040/bridge` in PowerShell:
 
 ```powershell
 docker build -t retro-bridge-build .
 docker run --rm -v "${PWD}:/src" retro-bridge-build sh test/run.sh
-docker run --rm -v "${PWD}:/src" retro-bridge-build sh -c 'cmake -S . -B build -G Ninja -DWIFI_SSID="<ssid>" -DWIFI_PASSWORD="<password>" && cmake --build build'
+docker run --rm -v "${PWD}/..:/src" -w /src/bridge retro-bridge-build sh -c 'cmake -S . -B build -G Ninja -DWIFI_SSID="<ssid>" -DWIFI_PASSWORD="<password>" && cmake --build build'
 ```
 
-The second command runs the host unit tests (parser, button/axis bytes, N64 pak CRC and rumble detection). The third gives `build/retro_bridge.uf2`. The Wi-Fi password ends up in `build/` (git-ignored); don't commit it. From Git Bash, prefix `docker run` with `MSYS_NO_PATHCONV=1` and use `$PWD`.
+The second command runs the host unit tests (parser and report bytes for all four pads, N64 pak CRC/ID/rumble, PS2 motor detection). The third gives `build/retro_bridge.uf2`. The Wi-Fi password ends up in `build/` (git-ignored); don't commit it. From Git Bash, prefix `docker run` with `MSYS_NO_PATHCONV=1` and use `$PWD`.
 
-Code: `src/command.c` (parser, pad layouts, host-tested), `src/n64_pak.c` (pak CRC/ID/rumble, host-tested), `src/joybus.pio` + `src/n64_port.c` (N64 port on core 1, hardware only), `src/main.c` (Wi-Fi, TCP, opto, power-sense).
+Code:
+- Host-tested: `src/command.c` (parser, pad layouts), `src/n64_pak.c`, `src/ps2_rumble.c`.
+- Hardware only: `src/joybus.pio` + `src/n64_port.c` (N64), `src/ps2/` (PS2: copy of OGX's PS1PS2 driver, pins moved to GP4–8, PIO claimed dynamically, start/stop, rumble counter, controller state initialised once instead of on every per-transaction restart so the motor map survives), `src/dc_port.cpp` (Dreamcast, using OGX's `src/USBHost/GPIOHost/dreamcast_host/MapleBus.cpp`), `src/switch_usb.c` (Switch, TinyUSB), `src/main.c` (Wi-Fi, TCP, opto, power-sense).
+- Shared-file edit: `MapleBus` gained `stop()`, overridable `MAPLE_OUT_PIO`/`MAPLE_IN_PIO` and IRQ numbers derived from them (OGX's defaults unchanged).
+- Licence: the PS2 driver is GPL-3.0 (from PicoGamepadConverter), so the bridge firmware is GPL-3.0 as a whole; the rest of OGX is MIT.
 
-## Hardware test checklist (N64 slice)
+## Hardware test checklist
 
-Don't connect a console until steps 1–4 pass. Nothing here writes to the console or the SD card.
+Nothing here writes to a console, SD card or HDD. Don't connect a console until steps 1–4 pass. Connect one console cable at a time at first.
 
+**Bench (no consoles)**
 1. **Flash**: hold BOOTSEL, plug the Pico into the PC, copy `retro_bridge.uf2` to the `RP2350` drive. Unplug.
 2. **Power and Wi-Fi**: power from the PSU into VSYS only. The onboard LED comes on when Wi-Fi is up. Find the IP in the router's DHCP list (hostname `retro-bridge`) and reserve it, or read the UART log on GP0 (`wifi: link 3 ip …`).
 3. **Commands**: from PowerShell:
    ```powershell
    $c = [Net.Sockets.TcpClient]::new('<pico ip>', 4380); $s = $c.GetStream(); $w = [IO.StreamWriter]::new($s); $r = [IO.StreamReader]::new($s); $w.AutoFlush = $true
    $w.WriteLine('ping'); $r.ReadLine()      # pong
-   $w.WriteLine('status'); $r.ReadLine()    # power=n64:off,... opto=none
+   $w.WriteLine('status'); $r.ReadLine()    # power=n64:off,ps2:off,dc:off usb=off opto=none
    ```
-4. **Opto lane 1** (board connected, nothing across its output yet): `pulse 1 500` → lane 1's LED lights for 0.5 s and the output conducts (multimeter continuity). If it's on when idle and off during the pulse, rebuild with `OPTO_ACTIVE_HIGH=0`. Repeat for lanes 2–8.
-5. **N64 cable**: on a cut extension cable, identify ground, data and 3.3 V with a multimeter (console on, plug end: 3.3 V between supply and ground). Wire data → GP2, 3.3 V → 1 kΩ → GP3 (100 kΩ GP3→GND), ground → GND. Plug into **port 4**.
-6. **Power-sense**: N64 off → `status` shows `n64:off` and `press n64 A` replies `err console off`. N64 on → `n64:on`.
-7. **Joybus** with the current Altra64 test build (port-4 launcher, `n64/README.md`), on the file list:
-   - `press n64 L R Z x=127 y=-128 ms=5000` → the raw stick display shows `P4 X: 127 Y: -128`. Also try `x=-128 y=127`. This proves the poll reply and answers the open stick-range question.
-   - `press n64 L R Z A ms=1000` → boots game 1 (the existing button table), proving a blind launch end to end.
-   - After release, a game ignores port 4 (empty port).
-8. **Rumble ack**: needs the Altra64 frame decoder + rumble write (not written yet). Then `status` rumble `n64:` goes up after a launch frame.
-9. **Reset**: wire opto lane 1 across the N64 reset switch (TRS socket), `pulse 1 200` → console resets. Blocked until the dead reset switch is diagnosed (RetroAutomation §9).
+4. **Opto lanes**: board connected, nothing across its outputs. `pulse 1 500` → lane 1's LED lights for 0.5 s and the output conducts (multimeter continuity). If it's on when idle and off during the pulse, rebuild with `OPTO_ACTIVE_HIGH=0`. Repeat for lanes 2–8, then try two at once (`pulse 1 2000`, `pulse 8 2000`).
 
-If step 7 shows nothing: check the UART log, check the ground, and probe GP2 with a scope/logic analyser if available (console polls are 4 µs/bit, the reply should follow ~2 µs after the console's stop bit).
+**N64 (port 4, current Altra64 test build from `n64/README.md`)**
+
+5. Wire the cut cable (table above), plug into **port 4**. N64 off → `status` `n64:off`, `press n64 A` → `err console off`. On → `n64:on`.
+6. On the file list: `press n64 L R Z x=127 y=-128 ms=5000` → the raw stick display shows `P4 X: 127 Y: -128`; also `x=-128 y=127`. Proves the poll reply and answers the open stick-range question.
+7. `press n64 L R Z A ms=1000` → boots game 1 (existing button table): a blind launch end to end. After release, the game ignores port 4.
+8. Rumble ack: needs the Altra64 frame decoder + rumble write (not written yet); then `rumble=n64:` goes up after a launch frame.
+9. Reset: opto lane 1 across the N64 reset switch, `pulse 1 200` → resets. Blocked until the dead reset switch is diagnosed (RetroAutomation §9).
+
+**PS2 (port 2, stock OPL is fine for these)**
+
+10. Wire the cable, plug into **port 2**. Power-sense as step 5 (`ps2:on/off`).
+11. In a game that reads player 2 (OPL's own menu may only read port 1): `press ps2 DOWN ms=300` moves the selection; `press ps2 CROSS ms=200` selects. Try `press ps2 lx=-128 ms=1000` in a game with analog control.
+12. Rumble: in a game with vibration on and the Pico as the only pad, `status` `rumble=ps2:` should go up when it rumbles.
+
+**Dreamcast (port D)**
+
+13. Wire the cable, plug into **port D**. Power-sense (`dc:on/off`).
+14. Port D is player 4: in the BIOS/openMenu or a 4-player game, `press dc START ms=200` / `press dc DOWN ms=300` should register. If nothing: check the UART log, then try port A to rule out addressing.
+15. Rumble: in a game that supports a vibration pack on that controller, `rumble=dc:` should go up. If the game doesn't see a vibration pack, the device-info values in `dc_port.cpp` need adjusting.
+
+**Switch (dock USB)**
+
+16. Micro-USB from the Pico to a dock USB-A port. `usb on` → `usb=mounted` within a few seconds; the Switch shows a Pro Controller (Controllers menu). `press switch A ms=200` / `press switch HOME ms=300` work in the menu. `usb off` → controller disappears.
+17. Wake test: put the Switch to sleep, `usb on`, check `status` (`usb=suspended` expected), `press switch HOME ms=300` → does the Switch wake and the TV switch over? Also try with the Pico left attached before sleep. Record the result in RetroAutomation §9.
+
+If a port shows nothing: check the UART log and ground, and probe the data pin with a scope/logic analyser if available.
 
 ## Next
 
-1. Altra64: decode the §6 frame on port 4 and write the rumble ack.
-2. PS2 port 2 using OGX's `PS1PS2` driver (pins moved to GP4–8), rumble counter from the motor bytes.
-3. Dreamcast port D using OGX's Maple driver (moved off the PIO block Wi-Fi uses), vibration counter.
-4. Switch Pro Controller on USB with `usb on` / `usb off`.
+1. Altra64: decode the §6 frame on port 4 and write the rumble ack; then the same for OPL (port 2, motor ack) and openMenu (port D, vibration ack).
+2. Hardware test results back into this README.

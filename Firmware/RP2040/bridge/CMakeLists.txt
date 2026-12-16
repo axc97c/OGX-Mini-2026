@@ -12,15 +12,27 @@ if(NOT WIFI_SSID)
     message(WARNING "WIFI_SSID not set: the bridge will build but not join a network")
 endif()
 
-add_executable(retro_bridge src/main.c src/command.c src/n64_pak.c src/n64_port.c)
+# OGX-Mini-2026 sources reused as-is (Dreamcast Maple bus).
+set(OGX_SRC ${CMAKE_CURRENT_LIST_DIR}/../src)
+set(MAPLE_DIR ${OGX_SRC}/USBHost/GPIOHost/dreamcast_host)
+
+add_executable(retro_bridge
+    src/main.c src/command.c src/n64_pak.c src/n64_port.c src/ps2_rumble.c src/ps2/ps2_device.c
+    src/dc_port.cpp src/switch_usb.c ${MAPLE_DIR}/MapleBus.cpp)
 pico_generate_pio_header(retro_bridge ${CMAKE_CURRENT_LIST_DIR}/src/joybus.pio)
-target_include_directories(retro_bridge PRIVATE src)
+pico_generate_pio_header(retro_bridge ${CMAKE_CURRENT_LIST_DIR}/src/ps2/psxSPI.pio)
+pico_generate_pio_header(retro_bridge ${MAPLE_DIR}/maple_in.pio)
+pico_generate_pio_header(retro_bridge ${MAPLE_DIR}/maple_out.pio)
+target_include_directories(retro_bridge PRIVATE src ${MAPLE_DIR})
 target_compile_options(retro_bridge PRIVATE -Wall -Wextra)
 target_compile_definitions(retro_bridge PRIVATE
-    WIFI_SSID="${WIFI_SSID}" WIFI_PASSWORD="${WIFI_PASSWORD}" CYW43_HOST_NAME="retro-bridge")
-target_link_libraries(retro_bridge pico_stdlib pico_multicore hardware_pio pico_cyw43_arch_lwip_poll)
+    WIFI_SSID="${WIFI_SSID}" WIFI_PASSWORD="${WIFI_PASSWORD}" CYW43_HOST_NAME="retro-bridge"
+    # Wi-Fi takes PIO0 at boot; Maple's two 29-instruction programs need the other two blocks.
+    MAPLE_OUT_PIO=pio1 MAPLE_IN_PIO=pio2 MAPLE_CPU_FREQ_KHZ=150000)
+target_link_libraries(retro_bridge pico_stdlib pico_multicore hardware_pio hardware_dma
+    pico_cyw43_arch_lwip_poll tinyusb_device)
 
-# Debug log on UART0 (GP0/GP1); the USB port is kept free for the Switch controller later.
+# Debug log on UART0 (GP0/GP1); the USB port is the Switch Pro Controller.
 pico_enable_stdio_uart(retro_bridge 1)
 pico_enable_stdio_usb(retro_bridge 0)
 pico_add_extra_outputs(retro_bridge)

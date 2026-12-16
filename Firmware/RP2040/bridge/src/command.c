@@ -5,7 +5,9 @@
 #include <string.h>
 
 typedef struct { const char *name; uint8_t byte; uint8_t mask; } button_t;
-typedef struct { const char *name; uint8_t byte; int min, max, offset; } axis_t;
+/* An axis is one byte (value + offset), or for the Switch one 12-bit half (pack12 = 1 low/x, 2 high/y) of a
+ * 3-byte stick starting at `byte`, stored as 0x800 + value * 16. */
+typedef struct { const char *name; uint8_t byte; int min, max, offset; uint8_t pack12; } axis_t;
 
 typedef struct {
     const char *name;
@@ -24,7 +26,7 @@ static const button_t n64_buttons[] = {
     {"l", 1, 0x20}, {"r", 1, 0x10}, {"cu", 1, 0x08}, {"cd", 1, 0x04}, {"cl", 1, 0x02}, {"cr", 1, 0x01},
     {0},
 };
-static const axis_t n64_axes[] = { {"x", 2, -128, 127, 0}, {"y", 3, -128, 127, 0}, {0} };
+static const axis_t n64_axes[] = { {"x", 2, -128, 127, 0, 0}, {"y", 3, -128, 127, 0, 0}, {0} };
 
 /* PS2 DualShock 0x42 poll reply data: Select L3 R3 Start Up Right Down Left | L2 R2 L1 R1 Tri Cir Cross Sq
  * (bit 0 first, active low) | RX RY LX LY (0x80 = centre). */
@@ -36,7 +38,7 @@ static const button_t ps2_buttons[] = {
     {0},
 };
 static const axis_t ps2_axes[] = {
-    {"rx", 2, -128, 127, 128}, {"ry", 3, -128, 127, 128}, {"lx", 4, -128, 127, 128}, {"ly", 5, -128, 127, 128}, {0},
+    {"rx", 2, -128, 127, 128, 0}, {"ry", 3, -128, 127, 128, 0}, {"lx", 4, -128, 127, 128, 0}, {"ly", 5, -128, 127, 128, 0}, {0},
 };
 
 /* Dreamcast controller condition: buttons (16-bit little endian, active low: C B A Start Up Down Left Right
@@ -48,14 +50,27 @@ static const button_t dc_buttons[] = {
     {0},
 };
 static const axis_t dc_axes[] = {
-    {"rt", 2, 0, 255, 0}, {"lt", 3, 0, 255, 0},
-    {"x", 4, -128, 127, 128}, {"y", 5, -128, 127, 128}, {"x2", 6, -128, 127, 128}, {"y2", 7, -128, 127, 128}, {0},
+    {"rt", 2, 0, 255, 0, 0}, {"lt", 3, 0, 255, 0, 0},
+    {"x", 4, -128, 127, 128, 0}, {"y", 5, -128, 127, 128, 0}, {"x2", 6, -128, 127, 128, 0}, {"y2", 7, -128, 127, 128, 0}, {0},
+};
+
+/* Switch Pro Controller input report (after timer and battery bytes): Y X B A - - R ZR | Minus Plus R3 L3
+ * Home Capture | Down Up Right Left - - L ZL | left stick | right stick. */
+static const button_t switch_buttons[] = {
+    {"y", 0, 0x01}, {"x", 0, 0x02}, {"b", 0, 0x04}, {"a", 0, 0x08}, {"r", 0, 0x40}, {"zr", 0, 0x80},
+    {"minus", 1, 0x01}, {"plus", 1, 0x02}, {"r3", 1, 0x04}, {"l3", 1, 0x08}, {"home", 1, 0x10}, {"capture", 1, 0x20},
+    {"down", 2, 0x01}, {"up", 2, 0x02}, {"right", 2, 0x04}, {"left", 2, 0x08}, {"l", 2, 0x40}, {"zl", 2, 0x80},
+    {0},
+};
+static const axis_t switch_axes[] = {
+    {"lx", 3, -128, 127, 0, 1}, {"ly", 3, -128, 127, 0, 2}, {"rx", 6, -128, 127, 0, 1}, {"ry", 6, -128, 127, 0, 2}, {0},
 };
 
 static const pad_t pads[CON_COUNT] = {
     [CON_N64] = {"n64", 4, {0, 0, 0, 0}, false, n64_buttons, n64_axes},
     [CON_PS2] = {"ps2", 6, {0xFF, 0xFF, 0x80, 0x80, 0x80, 0x80}, true, ps2_buttons, ps2_axes},
     [CON_DC] = {"dc", 8, {0xFF, 0xFF, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80}, true, dc_buttons, dc_axes},
+    [CON_SWITCH] = {"switch", 9, {0, 0, 0, 0x00, 0x08, 0x80, 0x00, 0x08, 0x80}, false, switch_buttons, switch_axes},
 };
 
 const char *command_console_name(console_t c) { return c < CON_COUNT ? pads[c].name : "?"; }
@@ -118,7 +133,11 @@ static const char *press_arg(const pad_t *pad, char *tok, command_t *out) {
         if (eq(tok, a->name)) {
             long v;
             if (!parse_int(eqs + 1, &v) || v < a->min || v > a->max) return "axis out of range";
-            out->report[a->byte] = (uint8_t)(v + a->offset);
+            uint8_t *b = &out->report[a->byte];
+            unsigned v12 = (unsigned)(0x800 + v * 16);
+            if (a->pack12 == 1) { b[0] = (uint8_t)v12; b[1] = (uint8_t)((b[1] & 0xF0) | (v12 >> 8)); }
+            else if (a->pack12 == 2) { b[1] = (uint8_t)((b[1] & 0x0F) | (v12 & 0x0F) << 4); b[2] = (uint8_t)(v12 >> 4); }
+            else *b = (uint8_t)(v + a->offset);
             return NULL;
         }
     return "unknown axis";
@@ -155,6 +174,13 @@ const char *command_parse(const char *line, command_t *out) {
         out->kind = CMD_RELEASE;
         if (n != 2) return "usage: release <console>";
         return parse_console(tok[1], &out->console);
+    }
+
+    if (eq(tok[0], "usb")) {
+        out->kind = CMD_USB;
+        if (n != 2 || (!eq(tok[1], "on") && !eq(tok[1], "off"))) return "usage: usb on|off";
+        out->usb_on = eq(tok[1], "on");
+        return NULL;
     }
 
     if (eq(tok[0], "pulse")) {

@@ -30,3 +30,6 @@ docs/Other_Projects_Output_Modes.md
 docs/Wired_Retro_Controllers.md
 # RetroAutomation bridge build output
 Firmware/RP2040/bridge/build/
+
+# Task worktrees
+.worktrees/

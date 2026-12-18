@@ -83,8 +83,8 @@ GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 10
 | GP8 | PS2 ACK | 9 | PS2 |
 | GP9 | PS2 power-sense: 3.3 V → 1 kΩ, 100 kΩ to GND. **Never** pin 3 (~7.6 V motor). | 5 (3.3 V), GND = 4 | PS2 |
 | GP10 / GP11 | Dreamcast SDCKA / SDCKB (port D, must be consecutive) | 1 / 5 | DC, 4-pin: A, B, 5 V sense, GND |
-| GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 20 kΩ to GND (divider, ~3.3 V) | 2 (5 V), GND = 3 | DC |
-| GP13 | OG Xbox power-sense: a 5 V rail live only while running → 10 kΩ → GP13, 20 kΩ to GND | TRS ring at the Xbox, GND = sleeve | Xbox, 5-pin: 5 V sense, GND, (empty), button E, button C |
+| GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 22 kΩ to GND (divider, ~3.4 V; 20 kΩ also fine) | 2 (5 V), GND = 3 | DC |
+| GP13 | OG Xbox power-sense: a 5 V rail live only while running → 10 kΩ → GP13, 22 kΩ to GND (as DC) | TRS ring at the Xbox, GND = sleeve | Xbox, 5-pin: 5 V sense, GND, (empty), button E, button C |
 | GP16–GP22, GP26 | Opto lanes 1–8: 1 N64 reset, 2 PS2 power, 3 OG Xbox power (output terminals wired on to the Xbox 5-pin), 4–8 spare | | Opto, 9-pin: lanes 1–8, GND |
 | GP14, 15, 27, 28 | Spare | | |
 | VSYS / GND | 5 V in through a Schottky diode, ORed with the dock's USB VBUS by the Pico's own diode | | Power in, screw terminal |

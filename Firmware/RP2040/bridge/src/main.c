@@ -15,6 +15,7 @@
 #define TCP_PORT 4380
 #define N64_DATA_PIN 2
 #define WIRED_CONSOLES CON_SWITCH   /* N64, PS2, DC: controller-port cables with power-sense */
+#define XBOX_SENSE_PIN 13          /* OG Xbox 5 V rail via 10k/20k divider; status only, no controller port */
 
 #ifndef OPTO_ACTIVE_HIGH
 #define OPTO_ACTIVE_HIGH 1   /* set to 0 if the opto board's inputs are active low */
@@ -92,6 +93,7 @@ static void format_status(char *out, size_t size) {
     for (int c = 0; c < WIRED_CONSOLES; c++)
         n += snprintf(out + n, size - n, "%s%s:%s", c ? "," : "", command_console_name((console_t)c),
                       powered((console_t)c) ? "on" : "off");
+    n += snprintf(out + n, size - n, ",xbox:%s", gpio_get(XBOX_SENSE_PIN) ? "on" : "off");
     n += snprintf(out + n, size - n, " usb=%s%s opto=", switch_usb_state(), s_switch_pressed ? ",pressing" : "");
     bool any = false;
     for (int i = 0; i < (int)COMMAND_OPTO_LANES; i++)
@@ -192,6 +194,8 @@ int main(void) {
         gpio_init(sense_pins[c]);
         gpio_disable_pulls(sense_pins[c]);
     }
+    gpio_init(XBOX_SENSE_PIN);
+    gpio_disable_pulls(XBOX_SENSE_PIN);
     /* Controller data pins: plain inputs, no pulls, until a press (N64 GP2, PS2 GP4-8, DC GP10-11). */
     static const uint port_pins[] = {N64_DATA_PIN, 4, 5, 6, 7, 8, 10, 11};
     for (unsigned i = 0; i < sizeof port_pins / sizeof port_pins[0]; i++) {

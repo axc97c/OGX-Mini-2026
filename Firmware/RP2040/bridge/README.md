@@ -1,6 +1,6 @@
 # RetroAutomation controller bridge (Pico 2 W)
 
-A Pico 2 W that the RetroAutomation launch service drives over Wi-Fi. It is a **virtual controller + button presser**, not a game launcher: the service decides what to press (including the magic launch frame the patched menus look for, RetroAutomation `README.md` §6) and watches for the menu's rumble ack. It also pulses the PC817 opto board (console power/reset buttons), senses whether N64, PS2 and Dreamcast are powered, and can appear as a wired Switch Pro Controller to wake a docked Switch.
+A Pico 2 W that the RetroAutomation launch service drives over Wi-Fi. It is a **virtual controller + button presser**, not a game launcher: the service decides what to press (including the magic launch frame the patched menus look for, RetroAutomation `README.md` §6) and watches for the menu's rumble ack. It also pulses the PC817 opto board (console power/reset buttons), senses whether N64, PS2, Dreamcast and the OG Xbox are powered, and can appear as a wired Switch Pro Controller to wake a docked Switch.
 
 Standalone Pico SDK project inside our fork of OGX-Mini-2026; it doesn't change OGX's own build (the only shared-file edit is a backwards-compatible tweak to `MapleBus`, below).
 
@@ -21,10 +21,10 @@ Standalone Pico SDK project inside our fork of OGX-Mini-2026; it doesn't change 
 | 2 | Board: **Pico 2 W** (RP2350, `PICO_BOARD=pico2_w`): 3 PIO blocks (96 instructions). A Pico W (64) can't hold Wi-Fi + the Dreamcast programs. |
 | 3 | Interface: plain-text lines over TCP, **controller-level** commands ("on N64 press these buttons for X ms"), named-button and raw-byte forms. |
 | 4 | **One wired controller at a time, enabled on command.** N64, PS2 and Dreamcast stay wired; a press loads that console's PIO program and the port answers polls; when the press ends the port goes silent and the pins go high-Z (the console sees an empty port). All three can't be resident at once (N64 14 + PS2 14 + Dreamcast 58 + Wi-Fi ≤7 instructions, and each driver owns core 1). The Switch pad, opto lanes and Wi-Fi don't use console PIO and are always available. |
-| 5 | **Power-sense** (controller-port supply pin → GPIO) on N64, PS2 and Dreamcast: shown in `status` and used as a guard (no press on a powered-off console; a press ends if the console turns off). Other consoles' state comes from LAN checks. |
+| 5 | **Power-sense** (controller-port supply pin → GPIO) on N64, PS2 and Dreamcast: shown in `status` and used as a guard (no press on a powered-off console; a press ends if the console turns off). The OG Xbox has a status-only sense line (`xbox:on/off`, GP13). Other consoles' state comes from LAN checks. |
 | 6 | All 8 opto lanes driven directly from GPIO. |
 | 7 | Switch: the Pico appears as a **wired Pro Controller** on the dock's USB only while needed (`usb on` … `usb off`, a software detach). A press while the host is suspended sends a USB remote wakeup; whether that wakes a sleeping docked Switch is the thing to test. |
-| 8 | Hardware on **stripboard**: Pico in header sockets, one JST-XH connector per cable with a unique pin count (N64 3, Dreamcast 4, PS2 7, opto 10, power 2) so cables can't be swapped. |
+| 8 | Hardware on **stripboard**: Pico in header sockets, one JST-XH connector per cable with a unique pin count (ESP32 power 2, N64 3, Dreamcast 4, OG Xbox 5, PS2 7, opto 9) so cables can't be swapped; 5 V in is a screw terminal. |
 
 ## Commands
 
@@ -35,14 +35,14 @@ TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` 
 | Command | Meaning |
 |---|---|
 | `ping` | → `pong` |
-| `status` | → `ok active=n64 rumble=n64:3,ps2:0,dc:0 power=n64:on,ps2:off,dc:off usb=mounted opto=1` |
+| `status` | → `ok active=n64 rumble=n64:3,ps2:0,dc:0 power=n64:on,ps2:off,dc:off,xbox:off usb=mounted opto=1` |
 | `press <console> [buttons…] [axis=N…] [ms=N]` | Hold these for `ms` (default 100, max 60000), then release. Wired consoles (`n64`, `ps2`, `dc`): the port answers polls only during the press, and a press on another wired console replaces it. `switch`: needs `usb on`; the pad returns to neutral but stays attached. `press n64 ms=5000` = neutral pad plugged in for 5 s. |
 | `raw <console> <hex> [ms=N]` | Same, with the exact report bytes (layouts below). |
 | `release <console>` | End the press now. |
 | `usb on` / `usb off` | Attach / detach the Switch Pro Controller on the Pico's USB port. |
 | `pulse <lane 1–8> <ms>` | Opto pulse, max 2000 ms. Lanes can overlap. |
 
-`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense; `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing.
+`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing.
 
 Errors include `console off` (power-sense low), `usb off`, `unknown button`, `axis out of range`, `bad ms`.
 
@@ -84,9 +84,11 @@ GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 10
 | GP9 | PS2 power-sense: 3.3 V → 1 kΩ, 100 kΩ to GND. **Never** pin 3 (~7.6 V motor). | 5 (3.3 V), GND = 4 | PS2 |
 | GP10 / GP11 | Dreamcast SDCKA / SDCKB (port D, must be consecutive) | 1 / 5 | DC, 4-pin: A, B, 5 V sense, GND |
 | GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 20 kΩ to GND (divider, ~3.3 V) | 2 (5 V), GND = 3 | DC |
-| GP16–GP22, GP26 | Opto lanes 1–8: 1 N64 reset, 2 PS2 power, 3 OG Xbox power, 4 Wii, 5 Wii U, 6 Retro PC, 7–8 spare | | Opto, 10-pin: lanes 1–8, VCC, GND |
-| GP13–15, 27, 28 | Spare | | |
-| VSYS / GND | 5 V from the always-on USB PSU, through a Schottky diode (the dock also feeds VBUS when the USB cable is in; check the Pico 2 W datasheet's "powering" section) | | Power, 2-pin |
+| GP13 | OG Xbox power-sense: a 5 V rail live only while running → 10 kΩ → GP13, 20 kΩ to GND | TRS ring at the Xbox, GND = sleeve | Xbox, 5-pin: 5 V sense, GND, (empty), button E, button C |
+| GP16–GP22, GP26 | Opto lanes 1–8: 1 N64 reset, 2 PS2 power, 3 OG Xbox power (output terminals wired on to the Xbox 5-pin), 4–8 spare | | Opto, 9-pin: lanes 1–8, GND |
+| GP14, 15, 27, 28 | Spare | | |
+| VSYS / GND | 5 V in through a Schottky diode, ORed with the dock's USB VBUS by the Pico's own diode | | Power in, screw terminal |
+| VSYS / GND | Out to the Bluetooth wake ESP32, so it runs from either source (470–1000 µF at the ESP32 end) | | ESP32, 2-pin |
 | USB | Switch dock (Pro Controller). Debug log is on UART. | | micro-USB cable |
 
 PIO use: Wi-Fi claims PIO0 at boot (≤7 instructions); N64 (14) or PS2 (14) load into whichever block has room; Dreamcast's Maple programs (29 + 29) are pinned to PIO1/PIO2 and stay loaded after first use (IRQs on core 0). Opto polarity defaults to active-high (GPIO high = button pressed); if the board's inputs are active-low, build with `-DOPTO_ACTIVE_HIGH=0` (add to `target_compile_definitions`).
@@ -120,7 +122,7 @@ Nothing here writes to a console, SD card or HDD. Don't connect a console until 
    ```powershell
    $c = [Net.Sockets.TcpClient]::new('<pico ip>', 4380); $s = $c.GetStream(); $w = [IO.StreamWriter]::new($s); $r = [IO.StreamReader]::new($s); $w.AutoFlush = $true
    $w.WriteLine('ping'); $r.ReadLine()      # pong
-   $w.WriteLine('status'); $r.ReadLine()    # power=n64:off,ps2:off,dc:off usb=off opto=none
+   $w.WriteLine('status'); $r.ReadLine()    # power=n64:off,ps2:off,dc:off,xbox:off usb=off opto=none
    ```
 4. **Opto lanes**: board connected, nothing across its outputs. `pulse 1 500` → lane 1's LED lights for 0.5 s and the output conducts (multimeter continuity). If it's on when idle and off during the pulse, rebuild with `OPTO_ACTIVE_HIGH=0`. Repeat for lanes 2–8, then try two at once (`pulse 1 2000`, `pulse 8 2000`).
 

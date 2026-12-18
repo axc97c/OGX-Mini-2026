@@ -31,7 +31,11 @@ target_compile_definitions(retro_bridge PRIVATE
     MAPLE_OUT_PIO=pio1 MAPLE_IN_PIO=pio2 MAPLE_CPU_FREQ_KHZ=150000
     # Try Before You Buy: after a Wi-Fi update the bootrom goes back to the old image unless this one
     # calls ota_buy() within ~16 s (main.c does once Wi-Fi is up).
-    PICO_CRT0_IMAGE_TYPE_TBYB=1)
+    PICO_CRT0_IMAGE_TYPE_TBYB=1
+    # The SDK's flash calls (uploads, rom_explicit_buy) otherwise refuse with -4: core 1 isn't a lockout
+    # victim. It is safe: core 1 is held in reset before an upload writes, and the buy runs at first
+    # Wi-Fi link-up, before any command can start a port.
+    PICO_FLASH_ASSUME_CORE1_SAFE=1)
 target_link_libraries(retro_bridge pico_stdlib pico_multicore hardware_pio hardware_dma
     pico_cyw43_arch_lwip_poll tinyusb_device pico_sha256 boot_uf2_headers)
 

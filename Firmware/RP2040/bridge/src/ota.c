@@ -6,8 +6,8 @@
  * The UF2 goes into whichever A/B partition isn't running (the bootrom picks it); ota_done() then
  * tells main to reboot into it. The new image is TBYB: it must call ota_buy() in time or the bootrom
  * goes back to the old one.
- * Changes from the example: lwIP poll mode, interrupts off around each flash op (IRQ handlers live in
- * flash), refuses to write if there is no target partition or the image doesn't fit. */
+ * Changes from the example: lwIP poll mode, flash errors end the upload, refuses to write if there is
+ * no target partition or the image doesn't fit. */
 #include "ota.h"
 
 #include <stdio.h>
@@ -19,7 +19,6 @@
 #include "boot/picobin.h"
 #include "boot/picoboot.h"
 #include "boot/uf2.h"
-#include "hardware/sync.h"
 #include "lwip/tcp.h"
 
 #define BUF_SIZE 2048
@@ -65,10 +64,9 @@ static err_t fail(const char *why) {
 static int flash_op(uint32_t op, uint32_t addr, uint32_t len, void *data) {
     struct cflash_flags f = {.flags = (op << CFLASH_OP_LSB) | (CFLASH_SECLEVEL_VALUE_SECURE << CFLASH_SECLEVEL_LSB) |
                                  (CFLASH_ASPACE_VALUE_STORAGE << CFLASH_ASPACE_LSB)};
-    uint32_t irq = save_and_disable_interrupts();
-    int rc = rom_flash_op(f, addr, len, data);
-    restore_interrupts(irq);
-    return rc;
+    /* Storage addresses are flash offsets based at XIP_BASE (as in the example); a bare offset is out of
+     * bounds and gets -4. */
+    return rom_flash_op(f, XIP_BASE + addr, len, data);   /* SDK wrapper: IRQs off on this core while it runs */
 }
 
 /* First block: find the partition the bootrom would put this family's UF2 in (the one not running). */
@@ -110,10 +108,10 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) 
         uint32_t off = b->target_addr - XIP_BASE + s.write_offset;
         uint32_t sector = off / SECTOR;
         if (sector + 1 > s.highest_erased_sector) {   /* erase each sector once, before its first write */
-            flash_op(CFLASH_OP_VALUE_ERASE, sector * SECTOR, SECTOR, NULL);
+            if (flash_op(CFLASH_OP_VALUE_ERASE, sector * SECTOR, SECTOR, NULL)) return fail("flash erase");
             s.highest_erased_sector = sector + 1;
         }
-        flash_op(CFLASH_OP_VALUE_PROGRAM, off, 256, (void *)b->data);
+        if (flash_op(CFLASH_OP_VALUE_PROGRAM, off, 256, (void *)b->data)) return fail("flash write");
         if (++s.blocks_done == s.num_blocks) {
             printf("ota: complete\n");
             abort_client();
@@ -163,8 +161,9 @@ void ota_reboot(void) {
 
 void ota_buy(void) {
     static bool bought;
-    if (bought || rom_get_last_boot_type() != BOOT_TYPE_FLASH_UPDATE) return;
+    if (bought) return;
     bought = true;
+    /* Not gated on the boot type: a UF2 copied in BOOTSEL also boots as a TBYB trial and must buy too. */
     int rc = rom_explicit_buy(workarea, sizeof workarea);
     printf("ota: bought this image (%d)\n", rc);
 }

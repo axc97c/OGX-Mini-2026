@@ -127,9 +127,9 @@ The standard RP2350 A/B scheme from pico-examples `pico_w/wifi/ota_update`: `pt.
 - **First install (once, over USB):** BOOTSEL, copy `build/pt.uf2` (the partition table; with no app in either partition yet, the drive comes back), then copy `retro_bridge.uf2`. After that, no more BOOTSEL.
 - **Update:** build as above, then from `Firmware/RP2040/bridge`:
   ```powershell
-  docker run --rm -v "${PWD}:/src" -w /src retro-bridge-build python3 tools/ota_update.py <pico ip> build/retro_bridge.uf2
+  docker run --rm -v "${PWD}:/src" -w /src retro-bridge-build timeout 120 python3 tools/ota_update.py <pico ip> build/retro_bridge.uf2
   ```
-  The script prints `upload completed`; ~15 s later `status` shows the new `fw=`. An image built for the wrong board or bigger than a partition is refused.
+  `timeout` because the script waits forever if the Pico drops the upload. It prints `upload completed` (about 5 s); ~10 s later `status` shows the new `fw=`. An image built for the wrong board or bigger than a partition is refused.
 - No auth, like the command port: anything on the LAN can upload firmware.
 
 ## Hardware test checklist

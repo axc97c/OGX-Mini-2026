@@ -30,7 +30,7 @@ Standalone Pico SDK project inside our fork of OGX-Mini-2026; it doesn't change 
 
 **Source of truth:** RetroAutomation `README.md` §6 ("Pico bridge interface"), which also defines the launch frame, the launch handshake and the opto lane assignments. This section is a copy for working on the firmware: change the interface there first, then here.
 
-TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` for status, or `err <reason>`. LAN only, no auth. One client at a time: a new connection replaces the old one. Names are case-insensitive.
+TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` for status, or `err <reason>`. LAN only, no auth. Up to 4 clients at once, each with its own line buffer; a fifth connection replaces the one idle longest. Names are case-insensitive.
 
 | Command | Meaning |
 |---|---|
@@ -42,9 +42,9 @@ TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` 
 | `usb on` / `usb off` | Attach / detach the Switch Pro Controller on the Pico's USB port. |
 | `pulse <lane 1–8> <ms>` | Opto pulse, max 2000 ms. Lanes can overlap. |
 
-`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing.
+`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing. `fw` = firmware version (build time, `yyddd.hhmm`).
 
-Errors include `console off` (power-sense low), `usb off`, `unknown button`, `axis out of range`, `bad ms`.
+Errors include `console off` (power-sense low), `usb off`, `updating` (a Wi-Fi firmware upload is being written), `unknown button`, `axis out of range`, `bad ms`.
 
 **Buttons and axes**
 
@@ -103,13 +103,34 @@ docker run --rm -v "${PWD}:/src" retro-bridge-build sh test/run.sh
 docker run --rm -v "${PWD}/..:/src" -w /src/bridge retro-bridge-build sh -c 'cmake -S . -B build -G Ninja -DWIFI_SSID="<ssid>" -DWIFI_PASSWORD="<password>" && cmake --build build'
 ```
 
+To make the partition table UF2 (needed once, see "Wi-Fi updates"):
+
+```powershell
+docker run --rm -v "${PWD}:/src" -w /src retro-bridge-build /opt/picotool/picotool/picotool partition create pt.json build/pt.uf2
+```
+
 The second command runs the host unit tests (parser and report bytes for all four pads, N64 pak CRC/ID/rumble, PS2 motor detection). The third gives `build/retro_bridge.uf2`. The Wi-Fi password ends up in `build/` (git-ignored); don't commit it. From Git Bash, prefix `docker run` with `MSYS_NO_PATHCONV=1` and use `$PWD`.
 
 Code:
 - Host-tested: `src/command.c` (parser, pad layouts), `src/n64_pak.c`, `src/ps2_rumble.c`.
 - Hardware only: `src/joybus.pio` + `src/n64_port.c` (N64), `src/ps2/` (PS2: copy of OGX's PS1PS2 driver, pins moved to GP4–8, PIO claimed dynamically, start/stop, rumble counter, controller state initialised once instead of on every per-transaction restart so the motor map survives), `src/dc_port.cpp` (Dreamcast, using OGX's `src/USBHost/GPIOHost/dreamcast_host/MapleBus.cpp`), `src/switch_usb.c` (Switch, TinyUSB), `src/main.c` (Wi-Fi, TCP, opto, power-sense).
 - Shared-file edit: `MapleBus` gained `stop()`, overridable `MAPLE_OUT_PIO`/`MAPLE_IN_PIO` and IRQ numbers derived from them (OGX's defaults unchanged).
+- Wi-Fi updates: `src/ota.c`, adapted from pico-examples `pico_w/wifi/ota_update` (BSD-3-Clause); `tools/ota_update.py` is that example's sender, unchanged.
 - Licence: the PS2 driver is GPL-3.0 (from PicoGamepadConverter), so the bridge firmware is GPL-3.0 as a whole; the rest of OGX is MIT.
+
+## Wi-Fi updates
+
+The standard RP2350 A/B scheme from pico-examples `pico_w/wifi/ota_update`: `pt.json` splits the flash into two 2000 KB partitions, Bridge A and Bridge B, linked as an A/B pair. An upload to TCP port **4242** goes into the one not running, then the Pico reboots into it (`release` of any wired port first; presses during the upload get `err updating`).
+
+- **Version:** each build is versioned by its build time (`yyddd.hhmm`, shown as `fw=` in `status`); the bootrom boots the higher-versioned of the two partitions, so the newest build stays chosen across power cycles.
+- **Try Before You Buy:** builds are TBYB images. After an update the new image must call `rom_explicit_buy` within ~16 s; it does so once Wi-Fi is up. If it crashes or can't join Wi-Fi, the bootrom goes back to the previous image on the next boot (a watchdog reboot after the timeout).
+- **First install (once, over USB):** BOOTSEL, copy `build/pt.uf2` (the partition table; with no app in either partition yet, the drive comes back), then copy `retro_bridge.uf2`. After that, no more BOOTSEL.
+- **Update:** build as above, then from `Firmware/RP2040/bridge`:
+  ```powershell
+  docker run --rm -v "${PWD}:/src" -w /src retro-bridge-build python3 tools/ota_update.py <pico ip> build/retro_bridge.uf2
+  ```
+  The script prints `upload completed`; ~15 s later `status` shows the new `fw=`. An image built for the wrong board or bigger than a partition is refused.
+- No auth, like the command port: anything on the LAN can upload firmware.
 
 ## Hardware test checklist
 

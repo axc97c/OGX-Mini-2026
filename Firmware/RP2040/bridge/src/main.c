@@ -7,12 +7,14 @@
 #include "dc_port.h"
 #include "lwip/tcp.h"
 #include "n64_port.h"
+#include "ota.h"
 #include "pico/cyw43_arch.h"
 #include "pico/stdlib.h"
 #include "ps2/ps2_device.h"
 #include "switch_usb.h"
 
 #define TCP_PORT 4380
+#define OTA_PORT 4242   /* firmware upload, pico-examples ota_update protocol */
 #define N64_DATA_PIN 2
 #define WIRED_CONSOLES CON_SWITCH   /* N64, PS2, DC: controller-port cables with power-sense */
 #define XBOX_SENSE_PIN 13          /* OG Xbox 5 V rail via 10k/20k divider; status only, no controller port */
@@ -31,10 +33,17 @@ static absolute_time_t s_switch_end;
 static bool s_opto_on[COMMAND_OPTO_LANES];
 static absolute_time_t s_opto_end[COMMAND_OPTO_LANES];
 
-static struct tcp_pcb *s_client;
-static char s_line[256];
-static size_t s_line_len;
-static bool s_line_overflow;
+/* Up to MAX_CLIENTS connections (launch service, HA polling, a shell), each with its own line buffer.
+ * When all are taken, a new connection replaces the one idle longest (e.g. a client that vanished). */
+#define MAX_CLIENTS 4
+typedef struct {
+    struct tcp_pcb *pcb;
+    char line[256];
+    size_t len;
+    bool overflow;
+    absolute_time_t last;
+} client_t;
+static client_t s_clients[MAX_CLIENTS];
 
 static bool powered(console_t c) { return gpio_get(sense_pins[c]); }
 
@@ -72,6 +81,7 @@ static const char *start_press(const command_t *c) {
         s_switch_end = make_timeout_time_ms(c->ms);
         return NULL;
     }
+    if (ota_busy()) return "updating";
     if (!powered(c->console)) return "console off";
     set_report(c->console, c->report);
     if (s_active != (int)c->console) {
@@ -98,7 +108,8 @@ static void format_status(char *out, size_t size) {
     bool any = false;
     for (int i = 0; i < (int)COMMAND_OPTO_LANES; i++)
         if (s_opto_on[i]) { n += snprintf(out + n, size - n, "%s%d", any ? "," : "", i + 1); any = true; }
-    if (!any) snprintf(out + n, size - n, "none");
+    if (!any) n += snprintf(out + n, size - n, "none");
+    snprintf(out + n, size - n, " fw=%d.%d", PICO_CRT0_VERSION_MAJOR, PICO_CRT0_VERSION_MINOR);
 }
 
 static void handle_line(const char *line, char *reply, size_t size) {
@@ -128,39 +139,41 @@ static void handle_line(const char *line, char *reply, size_t size) {
 }
 
 
-static void close_client(void) {
-    if (!s_client) return;
-    tcp_arg(s_client, NULL);
-    tcp_recv(s_client, NULL);
-    tcp_err(s_client, NULL);
-    if (tcp_close(s_client) != ERR_OK) tcp_abort(s_client);
-    s_client = NULL;
+static void close_client(client_t *c) {
+    if (!c->pcb) return;
+    tcp_arg(c->pcb, NULL);
+    tcp_recv(c->pcb, NULL);
+    tcp_err(c->pcb, NULL);
+    if (tcp_close(c->pcb) != ERR_OK) tcp_abort(c->pcb);
+    c->pcb = NULL;
 }
 
-static void send_reply(const char *s) {
-    tcp_write(s_client, s, strlen(s), TCP_WRITE_FLAG_COPY);
-    tcp_write(s_client, "\n", 1, TCP_WRITE_FLAG_COPY);
-    tcp_output(s_client);
+static void send_reply(client_t *c, const char *s) {
+    tcp_write(c->pcb, s, strlen(s), TCP_WRITE_FLAG_COPY);
+    tcp_write(c->pcb, "\n", 1, TCP_WRITE_FLAG_COPY);
+    tcp_output(c->pcb);
 }
 
 static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) {
-    (void)arg; (void)err;
-    if (!p) { close_client(); return ERR_OK; }
+    client_t *c = arg;
+    (void)err;
+    if (!p) { close_client(c); return ERR_OK; }
+    c->last = get_absolute_time();
     for (struct pbuf *q = p; q; q = q->next) {
         const char *data = q->payload;
         for (u16_t i = 0; i < q->len; i++) {
             if (data[i] != '\n') {
-                if (s_line_len < sizeof s_line - 1) s_line[s_line_len++] = data[i];
-                else s_line_overflow = true;
+                if (c->len < sizeof c->line - 1) c->line[c->len++] = data[i];
+                else c->overflow = true;
                 continue;
             }
-            char reply[160];
-            s_line[s_line_len] = '\0';
-            if (s_line_overflow) snprintf(reply, sizeof reply, "err line too long");
-            else handle_line(s_line, reply, sizeof reply);
-            s_line_len = 0;
-            s_line_overflow = false;
-            send_reply(reply);
+            char reply[192];
+            c->line[c->len] = '\0';
+            if (c->overflow) snprintf(reply, sizeof reply, "err line too long");
+            else handle_line(c->line, reply, sizeof reply);
+            c->len = 0;
+            c->overflow = false;
+            send_reply(c, reply);
         }
     }
     tcp_recved(pcb, p->tot_len);
@@ -168,16 +181,22 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) 
     return ERR_OK;
 }
 
-static void on_err(void *arg, err_t err) { (void)arg; (void)err; s_client = NULL; }
+static void on_err(void *arg, err_t err) { (void)err; ((client_t *)arg)->pcb = NULL; }
 
-/* One client at a time: a new connection replaces the old one (e.g. after the launch service restarts). */
 static err_t on_accept(void *arg, struct tcp_pcb *pcb, err_t err) {
     (void)arg;
     if (err != ERR_OK || !pcb) return ERR_VAL;
-    close_client();
-    s_client = pcb;
-    s_line_len = 0;
-    s_line_overflow = false;
+    client_t *c = &s_clients[0];
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (!s_clients[i].pcb) { c = &s_clients[i]; break; }
+        if (absolute_time_diff_us(s_clients[i].last, c->last) > 0) c = &s_clients[i];
+    }
+    close_client(c);
+    c->pcb = pcb;
+    c->len = 0;
+    c->overflow = false;
+    c->last = get_absolute_time();
+    tcp_arg(pcb, c);
     tcp_recv(pcb, on_recv);
     tcp_err(pcb, on_err);
     return ERR_OK;
@@ -217,8 +236,9 @@ int main(void) {
 
     struct tcp_pcb *pcb = tcp_new_ip_type(IPADDR_TYPE_ANY);
     tcp_bind(pcb, IP_ANY_TYPE, TCP_PORT);
-    pcb = tcp_listen_with_backlog(pcb, 1);
+    pcb = tcp_listen_with_backlog(pcb, MAX_CLIENTS);
     tcp_accept(pcb, on_accept);
+    ota_init(OTA_PORT, release_active);   /* core 1 must be off flash before writes */
 
     absolute_time_t next_wifi_check = make_timeout_time_ms(10000);
     int last_link = -1;
@@ -226,6 +246,7 @@ int main(void) {
         cyw43_arch_poll();
         switch_usb_task();
         ps2_port_poll();
+        if (ota_done()) { cyw43_arch_deinit(); ota_reboot(); }
 
         if (s_active >= 0 && (time_reached(s_press_end) || !powered((console_t)s_active))) release_active();
         if (s_switch_pressed && time_reached(s_switch_end)) release_switch();
@@ -238,6 +259,7 @@ int main(void) {
             printf("wifi: link %d%s%s\n", link, link == CYW43_LINK_UP ? " ip " : "",
                    link == CYW43_LINK_UP ? ip4addr_ntoa(netif_ip4_addr(netif_list)) : "");
             cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, link == CYW43_LINK_UP);
+            if (link == CYW43_LINK_UP) ota_buy();   /* Wi-Fi works, so keep this image after an update */
             last_link = link;
         }
         if (time_reached(next_wifi_check)) {

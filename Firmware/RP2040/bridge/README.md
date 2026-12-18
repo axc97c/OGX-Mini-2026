@@ -69,13 +69,13 @@ Example Switch wake: `usb on`, wait for `usb=mounted` or `usb=suspended`, `press
 
 ## Pinout (Pico 2 W)
 
-GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 100 kΩ pull-down** (the RP2350's internal pull-down can latch an input at ~2 V, erratum E9). Data lines need no extra resistors (OGX wires them direct). Plug pin numbers are from OGX's [GPIO pinout doc](../docs/GPIO_Output_Pinout_and_Mappings.md); confirm with a multimeter on each cut cable.
+GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 100 kΩ pull-down** (the RP2350's internal pull-down can latch an input at ~2 V, erratum E9). Data lines need no extra resistors (OGX wires them direct). Plug pin numbers are from OGX's [GPIO pinout doc](../docs/GPIO_Output_Pinout_and_Mappings.md); confirm with a multimeter on each cut cable. **N64 checked 18 Dec 2026** on our extension cable, facing the console port: left = GND (black), centre = data (white), right = 3.3 V (red).
 
 | GPIO | Use | Plug pin | Connector |
 |---|---|---|---|
 | GP0 / GP1 | UART debug TX / RX (115200) | | header |
-| GP2 | N64 data (port 4) | 2 | N64, 3-pin: data, 3.3 V sense, GND |
-| GP3 | N64 power-sense: 3.3 V → 1 kΩ → GP3, 100 kΩ to GND | 1 (3.3 V), GND = 3 | N64 |
+| GP2 | N64 data (port 4) | 2 (centre; white on our extension cable) | N64, 3-pin: data, 3.3 V sense, GND |
+| GP3 | N64 power-sense: 3.3 V → 1 kΩ → GP3, 100 kΩ to GND | 1 (3.3 V, right; red), GND = 3 (left; black) | N64 |
 | GP4 | PS2 DAT (port 2) | 1 | PS2, 7-pin: DAT, CMD, SEL, CLK, ACK, 3.3 V sense, GND |
 | GP5 | PS2 CMD | 2 | PS2 |
 | GP6 | PS2 SEL (ATT) | 6 | PS2 |

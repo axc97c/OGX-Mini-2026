@@ -42,7 +42,7 @@ TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` 
 | `usb on` / `usb off` | Attach / detach the Switch Pro Controller on the Pico's USB port. |
 | `pulse <lane 1–8> <ms>` | Opto pulse, max 2000 ms. Lanes can overlap. |
 
-`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing. `fw` = firmware version (build time, `yyddd.hhmm`).
+`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing; `n64io` = N64 joybus diagnostics since boot: data line level now (`hi` idle; stuck `lo` = a reply hung), commands received by type (`info`, `poll`, `pak`, `other` with the last unknown byte), `nostop` = stop bit not found, `tx` = replies sent (should equal info + poll + pak). `fw` = firmware version (build time, `yyddd.hhmm`).
 
 Errors include `console off` (power-sense low), `usb off`, `updating` (a Wi-Fi firmware upload is being written), `unknown button`, `axis out of range`, `bad ms`.
 

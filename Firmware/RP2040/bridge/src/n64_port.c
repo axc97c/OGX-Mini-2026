@@ -5,11 +5,15 @@
 #include "n64_pak.h"
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
+#include <stdio.h>
 
 #include "joybus.pio.h"
 
 static volatile uint32_t s_report;          /* buttons1 << 24 | buttons2 << 16 | x << 8 | y */
 static volatile uint32_t s_rumble_count;
+/* Diagnostics for status: commands seen by type, stop bits not found, replies sent, last unknown byte. */
+static volatile uint32_t s_cnt_info, s_cnt_poll, s_cnt_pak, s_cnt_other, s_cnt_nostop, s_cnt_tx;
+static volatile uint8_t s_last_other;
 
 static PIO s_pio;
 static uint s_rx_sm, s_tx_sm, s_rx_offset, s_tx_offset;
@@ -21,6 +25,12 @@ void n64_port_set_report(const uint8_t r[4]) {
 }
 
 uint32_t n64_port_rumble_count(void) { return s_rumble_count; }
+
+void n64_port_counters(char *out, size_t size) {
+    snprintf(out, size, "info:%lu,poll:%lu,pak:%lu,other:%lu(%02X),nostop:%lu,tx:%lu",
+             (unsigned long)s_cnt_info, (unsigned long)s_cnt_poll, (unsigned long)s_cnt_pak,
+             (unsigned long)s_cnt_other, s_last_other, (unsigned long)s_cnt_nostop, (unsigned long)s_cnt_tx);
+}
 
 /* Waits until the line has been high for idle_us, i.e. between console transactions. */
 static void __not_in_flash_func(wait_idle)(uint32_t idle_us) {
@@ -71,7 +81,11 @@ static void __not_in_flash_func(tx)(const uint8_t *data, int n) {
     pio_sm_clear_fifos(s_pio, s_tx_sm);
     pio_sm_restart(s_pio, s_tx_sm);
     pio_sm_exec(s_pio, s_tx_sm, pio_encode_jmp(s_tx_offset));
-    pio_sm_exec(s_pio, s_tx_sm, pio_encode_out(pio_null, 32)); /* empty the OSR so autopull fetches fresh */
+    /* Empty the OSR so autopull fetches the bit count fresh. After a restart the OSR may already count as
+     * empty, and then a lone `out null` stalls and eats the count word (seen on hardware: line held low).
+     * `pull noblock` with the FIFO empty loads X and marks the OSR full, so the `out` never stalls. */
+    pio_sm_exec(s_pio, s_tx_sm, pio_encode_pull(false, false));
+    pio_sm_exec(s_pio, s_tx_sm, pio_encode_out(pio_null, 32));
     pio_sm_set_enabled(s_pio, s_tx_sm, true);
 
     pio_sm_put_blocking(s_pio, s_tx_sm, (uint32_t)(n * 8 - 1));
@@ -81,6 +95,7 @@ static void __not_in_flash_func(tx)(const uint8_t *data, int n) {
         pio_sm_put_blocking(s_pio, s_tx_sm, w);
     }
     while (pio_sm_get_pc(s_pio, s_tx_sm) != s_tx_offset + joybus_tx_offset_done) {}
+    s_cnt_tx++;
 }
 
 static void __not_in_flash_func(core1_main)(void) {
@@ -94,18 +109,21 @@ static void __not_in_flash_func(core1_main)(void) {
         switch (cmd) {
         case 0x00: /* info */
         case 0xFF: /* reset + info */
-            if (!wait_stop_bit()) break;
+            s_cnt_info++;
+            if (!wait_stop_bit()) { s_cnt_nostop++; break; }
             buf[0] = 0x05; buf[1] = 0x00; buf[2] = 0x01;   /* standard controller, pak inserted */
             tx(buf, 3);
             break;
         case 0x01: { /* poll */
-            if (!wait_stop_bit()) break;
+            s_cnt_poll++;
+            if (!wait_stop_bit()) { s_cnt_nostop++; break; }
             uint32_t r = s_report;
             buf[0] = r >> 24; buf[1] = r >> 16; buf[2] = r >> 8; buf[3] = r;
             tx(buf, 4);
             break;
         }
         case 0x02: { /* pak read: address field -> 32 bytes + CRC */
+            s_cnt_pak++;
             if (!rx_bytes(buf, 2) || !wait_stop_bit()) break;
             uint16_t addr = n64_pak_address((uint16_t)(buf[0] << 8 | buf[1]));
             n64_pak_read(addr, buf);
@@ -114,6 +132,7 @@ static void __not_in_flash_func(core1_main)(void) {
             break;
         }
         case 0x03: { /* pak write: address field + 32 bytes -> CRC */
+            s_cnt_pak++;
             if (!rx_bytes(buf, 34) || !wait_stop_bit()) break;
             uint16_t addr = n64_pak_address((uint16_t)(buf[0] << 8 | buf[1]));
             if (n64_pak_is_rumble_on(addr, &buf[2])) s_rumble_count++;
@@ -122,6 +141,8 @@ static void __not_in_flash_func(core1_main)(void) {
             break;
         }
         default: /* unknown or out of sync: wait for the next idle gap */
+            s_cnt_other++;
+            s_last_other = cmd;
             break;
         }
     }

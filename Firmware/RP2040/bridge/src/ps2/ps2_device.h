@@ -3,6 +3,7 @@
 #ifndef BRIDGE_PS2_DEVICE_H
 #define BRIDGE_PS2_DEVICE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 /* Loads the PIO programs and starts answering the console on core 1. */
@@ -19,5 +20,8 @@ void ps2_port_set_report(const uint8_t report[6]);
 
 /* Number of times a motor turned on since boot (the patched OPL's launch ack). */
 uint32_t ps2_port_rumble_count(void);
+
+/* Writes the ps2io= diagnostics (line levels and transaction counters) for `status`. */
+void ps2_port_counters(char *out, size_t size);
 
 #endif

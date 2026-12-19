@@ -36,13 +36,13 @@ TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` 
 |---|---|
 | `ping` | → `pong` |
 | `status` | → `ok active=n64 rumble=n64:3,ps2:0,dc:0 power=n64:on,ps2:off,dc:off,xbox:off usb=mounted opto=1` |
-| `press <console> [buttons…] [axis=N…] [ms=N]` | Hold these for `ms` (default 100, max 60000), then release. Wired consoles (`n64`, `ps2`, `dc`): the port answers polls only during the press, and a press on another wired console replaces it. `switch`: needs `usb on`; the pad returns to neutral but stays attached. `press n64 ms=5000` = neutral pad plugged in for 5 s. |
+| `press <console> [buttons…] [axis=N…] [ms=N]` | Hold these for `ms` (default 100, max 60000), then release. Wired consoles (`n64`, `ps2`, `dc`): the port answers polls only during the press, and a press on another wired console replaces it. `switch`: needs `usb on`; the pad returns to neutral but stays attached. `press n64 ms=5000` = neutral pad plugged in for 5 s. **PS2:** the console only finds a newly plugged pad after ~0.75 s and polls it from ~1 s (measured 19 Dec 2026), so a short press from an idle port is never seen: hold a neutral pad first (`press ps2 ms=3000`, wait ≥ 1.5 s), then send the buttons while it is still active, or make a cold press ≥ 1.5 s. |
 | `raw <console> <hex> [ms=N]` | Same, with the exact report bytes (layouts below). |
 | `release <console>` | End the press now. |
 | `usb on` / `usb off` | Attach / detach the Switch Pro Controller on the Pico's USB port. |
 | `pulse <lane 1–8> <ms>` | Opto pulse, max 2000 ms. Lanes can overlap. |
 
-`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing; `n64io` = N64 joybus diagnostics since boot: data line level now (`hi` idle; stuck `lo` = a reply hung), commands received by type (`info`, `poll`, `pak`, `other` with the last unknown byte), `nostop` = stop bit not found, `tx` = replies sent (should equal info + poll + pak); `dcio` = Dreamcast Maple diagnostics since boot: SDCKA/SDCKB levels now (`a`, `b`; `hi` idle), good reads (`rx`), failed reads by reason (`crc`, `miss`, `tmo`), frames not answered (`other`), the last frame's command and recipient (`last:09>E0` = get condition to port D's controller), replies sent (`tx`, should equal `rx` − `other`) and refused (`txfail`, a line wasn't idle). `fw` = firmware version (build time, `yyddd.hhmm`).
+`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing; `n64io` = N64 joybus diagnostics since boot: data line level now (`hi` idle; stuck `lo` = a reply hung), commands received by type (`info`, `poll`, `pak`, `other` with the last unknown byte), `nostop` = stop bit not found, `tx` = replies sent (should equal info + poll + pak); `dcio` = Dreamcast Maple diagnostics since boot: SDCKA/SDCKB levels now (`a`, `b`; `hi` idle), good reads (`rx`), failed reads by reason (`crc`, `miss`, `tmo`), frames not answered (`other`), the last frame's command and recipient (`last:09>E0` = get condition to port D's controller), replies sent (`tx`, should equal `rx` − `other`) and refused (`txfail`, a line wasn't idle); `ps2io` = PS2 diagnostics since boot: SEL/CLK/CMD levels now (`hi` idle), transactions seen (`edges`, SEL rising), restarts that came after SEL had already dropped again (`late`, should stay 0), transactions addressed to the pad (`hdr`, first byte 0x01) or to something else (`other`, with the last such byte), the last command byte (`last`, 42 = poll), polls answered (`polls`) and the longest main-loop gap while the port was active (`gap`). `fw` = firmware version (build time, `yyddd.hhmm`).
 
 Errors include `console off` (power-sense low), `usb off`, `updating` (a Wi-Fi firmware upload is being written), `unknown button`, `axis out of range`, `bad ms`.
 
@@ -76,7 +76,7 @@ GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 10
 | GP0 / GP1 | UART debug TX / RX (115200) | | header |
 | GP2 | N64 data (port 4) | 2 (centre; white on our extension cable) | N64, 3-pin: data, 3.3 V sense, GND |
 | GP3 | N64 power-sense: 3.3 V → 1 kΩ → GP3, 100 kΩ to GND | 1 (3.3 V, right; red), GND = 3 (left; black) | N64 |
-| GP4 | PS2 DAT (port 2) | 1 | PS2, 7-pin: DAT, CMD, SEL, CLK, ACK, 3.3 V sense, GND |
+| GP4 | PS2 DAT | 1 | PS2, 7-pin, top to bottom on the board (J3): DAT, CMD, GND, SEL, CLK, ACK, 3.3 V sense |
 | GP5 | PS2 CMD | 2 | PS2 |
 | GP6 | PS2 SEL (ATT) | 6 | PS2 |
 | GP7 | PS2 CLK | 7 | PS2 |
@@ -113,7 +113,7 @@ The second command runs the host unit tests (parser and report bytes for all fou
 
 Code:
 - Host-tested: `src/command.c` (parser, pad layouts), `src/n64_pak.c`, `src/ps2_rumble.c`.
-- Hardware only: `src/joybus.pio` + `src/n64_port.c` (N64), `src/ps2/` (PS2: copy of OGX's PS1PS2 driver, pins moved to GP4–8, PIO claimed dynamically, start/stop, rumble counter, controller state initialised once instead of on every per-transaction restart so the motor map survives), `src/dc_port.cpp` (Dreamcast, using OGX's `src/USBHost/GPIOHost/dreamcast_host/MapleBus.cpp`), `src/switch_usb.c` (Switch, TinyUSB), `src/main.c` (Wi-Fi, TCP, opto, power-sense).
+- Hardware only: `src/joybus.pio` + `src/n64_port.c` (N64), `src/ps2/` (PS2: copy of OGX's PS1PS2 driver, pins moved to GP4–8, PIO claimed dynamically, start/stop, rumble counter, `ps2io` diagnostics, controller state initialised once instead of on every per-transaction restart so the motor map survives), `src/dc_port.cpp` (Dreamcast, using OGX's `src/USBHost/GPIOHost/dreamcast_host/MapleBus.cpp`), `src/switch_usb.c` (Switch, TinyUSB), `src/main.c` (Wi-Fi, TCP, opto, power-sense).
 - Shared-file edit: `MapleBus` gained `stop()`, overridable `MAPLE_OUT_PIO`/`MAPLE_IN_PIO` and IRQ numbers derived from them (OGX's defaults unchanged), and enables/clears the IRQ flag its own state machine raises (`irq 0 rel` = flag 0 + SM index; it used to enable flag 0 and clear flag 1, which works only on SM0).
 - Wi-Fi updates: `src/ota.c`, adapted from pico-examples `pico_w/wifi/ota_update` (BSD-3-Clause); `tools/ota_update.py` is that example's sender, unchanged.
 - Licence: the PS2 driver is GPL-3.0 (from PicoGamepadConverter), so the bridge firmware is GPL-3.0 as a whole; the rest of OGX is MIT.
@@ -157,8 +157,8 @@ Nothing here writes to a console, SD card or HDD. Don't connect a console until 
 
 **PS2 (port 2, stock OPL is fine for these)**
 
-10. Wire the cable, plug into **port 2**. Power-sense as step 5 (`ps2:on/off`).
-11. In a game that reads player 2 (OPL's own menu may only read port 1): `press ps2 DOWN ms=300` moves the selection; `press ps2 CROSS ms=200` selects. Try `press ps2 lx=-128 ms=1000` in a game with analog control.
+10. Wire the cable, plug into **port 2**. Power-sense as step 5 (`ps2:on/off`). Our extension cable (checked 19 Dec 2026 by meter, console on): Brown = DAT (1), Orange = CMD (2), Grey = motor (3, read 8 V: insulated, not connected), Black = GND (4), Red = 3.3 V (5), Yellow = SEL (6), Blue = CLK (7), Green = ACK (9); pin 8 has no wire. J3 top to bottom: Brown, Orange, Black, Yellow, Blue, Green, Red.
+11. In a game that reads player 2 (OPL's own menu may only read port 1): `press ps2 ms=3000`, then within it `press ps2 DOWN ms=300` moves the selection (see the PS2 note under `press`); `press ps2 CROSS ms=200` selects. Try `press ps2 lx=-128 ms=1000` in a game with analog control. **Done 19 Dec 2026** in port 1 on the FMCB menu (it reads only port 1): with a neutral pad held first, 3 × `UP ms=300` gave 3 moves, and a cold `press ps2 UP ms=1500` moved once. `ps2io` showed ~50 polls/s, `late:0`, `gap` ≤ 1 ms. The earlier cold 0.3 s presses did nothing (pad not yet found).
 12. Rumble: in a game with vibration on and the Pico as the only pad, `status` `rumble=ps2:` should go up when it rumbles.
 
 **Dreamcast (port D)**

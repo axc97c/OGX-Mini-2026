@@ -3,6 +3,7 @@
  * Copied from OGX-Mini-2026 (USBDevice/DeviceDriver/PS1PS2/controller_simulator.c) for the RetroAutomation
  * bridge: pins in psxSPI.pio, PIO claimed dynamically, start/stop, rumble counter. GPL-3.0. */
 
+#include <stdio.h>
 #include <string.h>
 #include "pico/stdlib.h"
 #include "hardware/pio.h"
@@ -27,6 +28,12 @@ typedef struct {
 static volatile PSXInputState s_state = {0xFF, 0xFF, 0x80, 0x80, 0x80, 0x80, 0x00, 0x00};
 static volatile uint32_t s_rumble_count;
 static bool s_poll_motor, s_motor_was_on, s_running;
+
+/* Diagnostics for `status` (ps2io=): SEL rising edges seen by core 0, restarts that came after SEL had already
+ * dropped again (start of the next transaction missed), first bytes 0x01 (pad) vs other (memory card etc.),
+ * last command byte, polls answered, and the longest gap between ps2_port_poll calls while running. */
+static volatile uint32_t s_edges, s_late, s_hdr, s_other, s_polls, s_gap_max;
+static volatile uint8_t s_last_other, s_last_cmd;
 
 #define MODE_DIGITAL        0x41
 #define MODE_ANALOG         0x73
@@ -329,9 +336,11 @@ static void processPollConfig(void) {
 static void process_joy_req(void) {
     SEND(config ? MODE_CONFIG : mode);
     uint8_t cmd = RECV_CMD();
+    s_last_cmd = cmd;
     switch (cmd) {
     case CMD_POLL:
         processPoll();
+        s_polls++;
         break;
     case CMD_CONFIG:
         processConfig();
@@ -388,8 +397,16 @@ enable_sm:
 /* Core 1 is restarted after every transaction (SEL high), so controller state (mode, config, motor map)
  * is initialised once in ps2_port_start, not on every restart as upstream did. */
 static void core1_main(void) {
-    while (true)
-        if (RECV_CMD() == 0x01) process_joy_req();
+    bool first = true;   /* core 1 restarts per transaction, so the first byte read is the device address */
+    while (true) {
+        uint8_t b = RECV_CMD();
+        if (first) {
+            first = false;
+            if (b == 0x01) s_hdr++;
+            else { s_other++; s_last_other = b; }
+        }
+        if (b == 0x01) process_joy_req();
+    }
 }
 
 static void core1_restart(void) { multicore_launch_core1(core1_main); }
@@ -414,11 +431,25 @@ static void init_pio(void) {
 
 void ps2_port_poll(void) {
     static bool last_sel_high = false;
-    if (!s_running) return;
+    static uint32_t last_us;
+    if (!s_running) { last_us = 0; return; }
+    uint32_t now = time_us_32();
+    if (last_us && now - last_us > s_gap_max) s_gap_max = now - last_us;
+    last_us = now;
     bool sel_high = gpio_get(PIN_SEL);
-    if (sel_high && !last_sel_high)
+    if (sel_high && !last_sel_high) {
+        s_edges++;
         restart_pio_sm();
+        if (!gpio_get(PIN_SEL)) s_late++;
+    }
     last_sel_high = sel_high;
+}
+
+void ps2_port_counters(char *out, size_t size) {
+    snprintf(out, size, "sel:%s,clk:%s,cmd:%s,edges:%lu,late:%lu,hdr:%lu,other:%lu(%02X),last:%02X,polls:%lu,gap:%luus",
+             gpio_get(PIN_SEL) ? "hi" : "lo", gpio_get(PIN_CLK) ? "hi" : "lo", gpio_get(PIN_CMD) ? "hi" : "lo",
+             (unsigned long)s_edges, (unsigned long)s_late, (unsigned long)s_hdr, (unsigned long)s_other,
+             s_last_other, s_last_cmd, (unsigned long)s_polls, (unsigned long)s_gap_max);
 }
 
 void ps2_port_set_report(const uint8_t r[6]) {

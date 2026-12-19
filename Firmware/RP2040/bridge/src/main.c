@@ -115,6 +115,9 @@ static void format_status(char *out, size_t size) {
     char dcio[128];
     dc_port_counters(dcio, sizeof(dcio));
     n += snprintf(out + n, size - n, " dcio=%s", dcio);
+    char ps2io[160];
+    ps2_port_counters(ps2io, sizeof(ps2io));
+    n += snprintf(out + n, size - n, " ps2io=%s", ps2io);
     snprintf(out + n, size - n, " fw=%d.%d", PICO_CRT0_VERSION_MAJOR, PICO_CRT0_VERSION_MINOR);
 }
 

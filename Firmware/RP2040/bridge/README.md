@@ -42,7 +42,7 @@ TCP port **4380**, one command per line, one reply line: `ok`, `pong`, `ok …` 
 | `usb on` / `usb off` | Attach / detach the Switch Pro Controller on the Pico's USB port. |
 | `pulse <lane 1–8> <ms>` | Opto pulse, max 2000 ms. Lanes can overlap. |
 
-`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing; `n64io` = N64 joybus diagnostics since boot: data line level now (`hi` idle; stuck `lo` = a reply hung), commands received by type (`info`, `poll`, `pak`, `other` with the last unknown byte), `nostop` = stop bit not found, `tx` = replies sent (should equal info + poll + pak). `fw` = firmware version (build time, `yyddd.hhmm`).
+`status` fields: `active` = wired port answering (or `none`); `rumble` = ack counters since boot; `power` = power-sense (`xbox` is status only: no guard, the Xbox has no wired port); `usb` = `off`, `on` (attached, not configured yet), `mounted` or `suspended` (host asleep), plus `,pressing`; `opto` = lanes currently pulsing; `n64io` = N64 joybus diagnostics since boot: data line level now (`hi` idle; stuck `lo` = a reply hung), commands received by type (`info`, `poll`, `pak`, `other` with the last unknown byte), `nostop` = stop bit not found, `tx` = replies sent (should equal info + poll + pak); `dcio` = Dreamcast Maple diagnostics since boot: SDCKA/SDCKB levels now (`a`, `b`; `hi` idle), good reads (`rx`), failed reads by reason (`crc`, `miss`, `tmo`), frames not answered (`other`), the last frame's command and recipient (`last:09>E0` = get condition to port D's controller), replies sent (`tx`, should equal `rx` − `other`) and refused (`txfail`, a line wasn't idle). `fw` = firmware version (build time, `yyddd.hhmm`).
 
 Errors include `console off` (power-sense low), `usb off`, `updating` (a Wi-Fi firmware upload is being written), `unknown button`, `axis out of range`, `bad ms`.
 
@@ -91,7 +91,7 @@ GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 10
 | VSYS / GND | Out to the Bluetooth wake ESP32, so it runs from either source (470–1000 µF at the ESP32 end) | | ESP32, 2-pin |
 | USB | Switch dock (Pro Controller). Debug log is on UART. | | micro-USB cable |
 
-PIO use: Wi-Fi claims PIO0 at boot (≤7 instructions); N64 (14) or PS2 (14) load into whichever block has room; Dreamcast's Maple programs (29 + 29) are pinned to PIO1/PIO2 and stay loaded after first use (IRQs on core 0). Opto polarity defaults to active-high (GPIO high = button pressed); if the board's inputs are active-low, build with `-DOPTO_ACTIVE_HIGH=0` (add to `target_compile_definitions`).
+PIO use: Wi-Fi claims **PIO2** at boot (6 instructions; the SDK searches from the highest block down); N64 (14) or PS2 (14), one at a time, also land in PIO2's free slots; Dreamcast's Maple programs (29 + 29) are pinned to PIO0/PIO1 and stay loaded after first use (IRQs on core 0). Pinning Maple to PIO2 (as first built) put its input program on top of Wi-Fi's, and start sequences were never detected. Opto polarity defaults to active-high (GPIO high = button pressed); if the board's inputs are active-low, build with `-DOPTO_ACTIVE_HIGH=0` (add to `target_compile_definitions`).
 
 ## Build and test
 
@@ -114,7 +114,7 @@ The second command runs the host unit tests (parser and report bytes for all fou
 Code:
 - Host-tested: `src/command.c` (parser, pad layouts), `src/n64_pak.c`, `src/ps2_rumble.c`.
 - Hardware only: `src/joybus.pio` + `src/n64_port.c` (N64), `src/ps2/` (PS2: copy of OGX's PS1PS2 driver, pins moved to GP4–8, PIO claimed dynamically, start/stop, rumble counter, controller state initialised once instead of on every per-transaction restart so the motor map survives), `src/dc_port.cpp` (Dreamcast, using OGX's `src/USBHost/GPIOHost/dreamcast_host/MapleBus.cpp`), `src/switch_usb.c` (Switch, TinyUSB), `src/main.c` (Wi-Fi, TCP, opto, power-sense).
-- Shared-file edit: `MapleBus` gained `stop()`, overridable `MAPLE_OUT_PIO`/`MAPLE_IN_PIO` and IRQ numbers derived from them (OGX's defaults unchanged).
+- Shared-file edit: `MapleBus` gained `stop()`, overridable `MAPLE_OUT_PIO`/`MAPLE_IN_PIO` and IRQ numbers derived from them (OGX's defaults unchanged), and enables/clears the IRQ flag its own state machine raises (`irq 0 rel` = flag 0 + SM index; it used to enable flag 0 and clear flag 1, which works only on SM0).
 - Wi-Fi updates: `src/ota.c`, adapted from pico-examples `pico_w/wifi/ota_update` (BSD-3-Clause); `tools/ota_update.py` is that example's sender, unchanged.
 - Licence: the PS2 driver is GPL-3.0 (from PicoGamepadConverter), so the bridge firmware is GPL-3.0 as a whole; the rest of OGX is MIT.
 
@@ -163,8 +163,8 @@ Nothing here writes to a console, SD card or HDD. Don't connect a console until 
 
 **Dreamcast (port D)**
 
-13. Wire the cable, plug into **port D**. Power-sense (`dc:on/off`).
-14. Port D is player 4: in the BIOS/openMenu or a 4-player game, `press dc START ms=200` / `press dc DOWN ms=300` should register. If nothing: check the UART log, then try port A to rule out addressing.
+13. Wire the cable, plug into **port D**. Power-sense (`dc:on/off`). Console socket face: top row pins 1 3 5 (SDCKA, GND, SDCKB), bottom row 2 4 (+5 V, GND); there is no sense pin. Our extension cable (checked 19 Dec 2026): White = SDCKA, Blue = SDCKB, Yellow = +5 V, Red and Green = GND, Black = shield (joined to GND). J4 top to bottom: GND, White, Blue, Yellow.
+14. Port D is player 4: in the BIOS/openMenu or a 4-player game, `press dc START ms=200` / `press dc DOWN ms=300` should register. `dcio` should show `rx` and `tx` climbing together and `last:09>E0`. If `rx` stays 0: check the lines and wiring; try port A to rule out addressing. **Done 19 Dec 2026:** D-pad presses move the BIOS menu cursor from port D.
 15. Rumble: in a game that supports a vibration pack on that controller, `rumble=dc:` should go up. If the game doesn't see a vibration pack, the device-info values in `dc_port.cpp` need adjusting.
 
 **Switch (dock USB)**

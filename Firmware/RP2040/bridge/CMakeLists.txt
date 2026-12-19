@@ -27,8 +27,9 @@ target_include_directories(retro_bridge PRIVATE src ${MAPLE_DIR})
 target_compile_options(retro_bridge PRIVATE -Wall -Wextra)
 target_compile_definitions(retro_bridge PRIVATE
     WIFI_SSID="${WIFI_SSID}" WIFI_PASSWORD="${WIFI_PASSWORD}" CYW43_HOST_NAME="retro-bridge"
-    # Wi-Fi takes PIO0 at boot; Maple's two 29-instruction programs need the other two blocks.
-    MAPLE_OUT_PIO=pio1 MAPLE_IN_PIO=pio2 MAPLE_CPU_FREQ_KHZ=150000
+    # Wi-Fi takes PIO2 at boot (the SDK searches from the highest block down); Maple's two 29-instruction
+    # programs need the other two blocks. N64/PS2 (one at a time) fit in PIO2's 26 free slots.
+    MAPLE_OUT_PIO=pio0 MAPLE_IN_PIO=pio1 MAPLE_CPU_FREQ_KHZ=150000
     # Try Before You Buy: after a Wi-Fi update the bootrom goes back to the old image unless this one
     # calls ota_buy() within ~16 s (main.c does once Wi-Fi is up).
     PICO_CRT0_IMAGE_TYPE_TBYB=1

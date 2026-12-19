@@ -2,6 +2,7 @@
  * with replies addressed from the request (port bits included) and a vibration pack as sub-peripheral 1. */
 #include "dc_port.h"
 
+#include <cstdio>
 #include <cstring>
 
 #include "MapleBus.h"
@@ -19,6 +20,10 @@ static MapleBus *s_bus;
 static volatile uint32_t s_cond[2];                 /* condition words as OGX stores them (bytes reversed) */
 static volatile uint32_t s_rumble_count;
 static bool s_running;
+/* Diagnostics since boot: good reads, failed reads by reason, unanswered frames, replies sent/refused,
+ * and the last frame's command and recipient. */
+static volatile uint32_t s_rx, s_crc, s_miss, s_tmo, s_other, s_tx, s_txfail;
+static volatile uint8_t s_last_cmd, s_last_to;
 
 /* Device info strings and words, in the word layout OGX's working controller reply uses: each word holds its
  * four wire bytes in reverse order. */
@@ -68,6 +73,13 @@ void dc_port_set_report(const uint8_t r[8]) {
 
 uint32_t dc_port_rumble_count(void) { return s_rumble_count; }
 
+void dc_port_counters(char *out, size_t size) {
+    snprintf(out, size, "a:%s,b:%s,rx:%lu,crc:%lu,miss:%lu,tmo:%lu,other:%lu,last:%02X>%02X,tx:%lu,txfail:%lu",
+             gpio_get(PIN_A) ? "hi" : "lo", gpio_get(PIN_A + 1) ? "hi" : "lo", (unsigned long)s_rx,
+             (unsigned long)s_crc, (unsigned long)s_miss, (unsigned long)s_tmo, (unsigned long)s_other,
+             s_last_cmd, s_last_to, (unsigned long)s_tx, (unsigned long)s_txfail);
+}
+
 static void core1_main(void) {
     MaplePacket resp;
     resp.payloadByteOrder = MaplePacket::ByteOrder::HOST;
@@ -77,20 +89,30 @@ static void core1_main(void) {
             s_bus->processEvents(time_us_64());
             continue;
         }
-        uint64_t deadline = time_us_64() + MAPLE_RESPONSE_TIMEOUT_US + 2000;
+        /* Wait as long as it takes for the console's next packet. (OGX's loop gave up after ~3 ms, and the
+         * packet that then arrived was consumed by the processEvents call above and dropped, so polls ~16 ms
+         * apart were never answered.) A read in progress ends by itself on the inter-word timeout. */
         MapleBus::Status st;
-        do {
+        for (;;) {
             st = s_bus->processEvents(time_us_64());
             if (st.phase == MapleBus::Phase::READ_COMPLETE || st.phase == MapleBus::Phase::READ_FAILED) break;
             sleep_us(20);
-        } while (time_us_64() < deadline);
-        if (st.phase != MapleBus::Phase::READ_COMPLETE || !st.readBuffer || st.readBufferLen < 1) continue;
+        }
+        if (st.phase != MapleBus::Phase::READ_COMPLETE || !st.readBuffer || st.readBufferLen < 1) {
+            if (st.failureReason == MapleBus::FailureReason::CRC_INVALID) s_crc++;
+            else if (st.failureReason == MapleBus::FailureReason::TIMEOUT) s_tmo++;
+            else s_miss++;
+            continue;
+        }
+        s_rx++;
 
         uint32_t frame = st.readBuffer[0];
         uint8_t cmd = MaplePacket::Frame::getFrameCommand(frame, st.rxByteOrder);
         uint8_t to = MaplePacket::Frame::getFrameRecipientAddr(frame, st.rxByteOrder);
         uint8_t from = MaplePacket::Frame::getFrameSenderAddr(frame, st.rxByteOrder);
         uint8_t unit = to & 0x3F;
+        s_last_cmd = cmd;
+        s_last_to = to;
 
         if (unit == MAIN_PERIPHERAL && cmd == COMMAND_DEVICE_INFO_REQUEST) {
             resp.setFrame(COMMAND_RESPONSE_DEVICE_INFO, from, to | SUB_VIBRATION, 28);
@@ -111,11 +133,13 @@ static void core1_main(void) {
             resp.setFrame(COMMAND_RESPONSE_ACK, from, to, 0);
             resp.payloadCount = 0;
         } else {
+            s_other++;
             continue;
         }
 
-        if (!s_bus->write(resp, false)) continue;
-        deadline = time_us_64() + 5000;
+        if (!s_bus->write(resp, false)) { s_txfail++; continue; }
+        s_tx++;
+        uint64_t deadline = time_us_64() + 5000;
         while (time_us_64() < deadline && s_bus->isBusy()) {
             s_bus->processEvents(time_us_64());
             sleep_us(50);

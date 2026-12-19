@@ -75,18 +75,19 @@ MapleBus::MapleBus(uint32_t pinA, int32_t dirPin, bool dirOutHigh)
         gpio_set_dir((uint)mDirPin, true);
     }
 
-    /* One bus per host: register for IRQ */
+    /* One bus per host: register for IRQ. The programs raise `irq 0 rel`, i.e. flag (0 + SM index), so enable
+     * and clear that SM's flag (DreamPicoPort enables all four); a fixed flag only works when the SM is SM0. */
     if (!s_bus_for_write_irq) {
         s_bus_for_write_irq = this;
         irq_set_exclusive_handler(pio_get_irq_num(MAPLE_OUT_PIO, 0), maple_write_irq_handler);
         irq_set_enabled(pio_get_irq_num(MAPLE_OUT_PIO, 0), true);
-        pio_set_irq0_source_enabled(MAPLE_OUT_PIO, pis_interrupt0, true);
+        pio_set_irq0_source_enabled(MAPLE_OUT_PIO, (pio_interrupt_source)(pis_interrupt0 + mSmOut), true);
     }
     if (!s_bus_for_read_irq) {
         s_bus_for_read_irq = this;
         irq_set_exclusive_handler(pio_get_irq_num(MAPLE_IN_PIO, 0), maple_read_irq_handler);
         irq_set_enabled(pio_get_irq_num(MAPLE_IN_PIO, 0), true);
-        pio_set_irq0_source_enabled(MAPLE_IN_PIO, pis_interrupt0, true);
+        pio_set_irq0_source_enabled(MAPLE_IN_PIO, (pio_interrupt_source)(pis_interrupt0 + mSmIn), true);
     }
 
     /* DMA write: memory -> PIO TX FIFO, bswap */
@@ -137,7 +138,7 @@ void MapleBus::setDirection(bool output) {
 }
 
 void MapleBus::writeIsr() {
-    pio_interrupt_clear(MAPLE_OUT_PIO, 1u);
+    pio_interrupt_clear(MAPLE_OUT_PIO, mSmOut);
     pio_sm_set_enabled(MAPLE_OUT_PIO, mSmOut, false);
     if (!mExpectingResponse) {
         gpio_set_mask(mMaskAB);
@@ -169,7 +170,7 @@ void MapleBus::writeIsr() {
 }
 
 void MapleBus::readIsr() {
-    pio_interrupt_clear(MAPLE_IN_PIO, 1u);
+    pio_interrupt_clear(MAPLE_IN_PIO, mSmIn);
     if (mCurrentPhase == Phase::WAITING_FOR_READ_START) {
         mCurrentPhase = Phase::READ_IN_PROGRESS;
         mLastReceivedWordTimeUs = time_us_64();

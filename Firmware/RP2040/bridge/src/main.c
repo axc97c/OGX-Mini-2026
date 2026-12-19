@@ -112,6 +112,9 @@ static void format_status(char *out, size_t size) {
     char jb[96];
     n64_port_counters(jb, sizeof(jb));
     n += snprintf(out + n, size - n, " n64io=line:%s,%s", gpio_get(N64_DATA_PIN) ? "hi" : "lo", jb);
+    char dcio[128];
+    dc_port_counters(dcio, sizeof(dcio));
+    n += snprintf(out + n, size - n, " dcio=%s", dcio);
     snprintf(out + n, size - n, " fw=%d.%d", PICO_CRT0_VERSION_MAJOR, PICO_CRT0_VERSION_MINOR);
 }
 
@@ -170,7 +173,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err) 
                 else c->overflow = true;
                 continue;
             }
-            char reply[320];
+            char reply[512];
             c->line[c->len] = '\0';
             if (c->overflow) snprintf(reply, sizeof reply, "err line too long");
             else handle_line(c->line, reply, sizeof reply);

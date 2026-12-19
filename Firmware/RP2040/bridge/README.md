@@ -147,12 +147,12 @@ Nothing here writes to a console, SD card or HDD. Don't connect a console until 
    ```
 4. **Opto lanes**: board connected, nothing across its outputs. `pulse 1 500` → lane 1's LED lights for 0.5 s and the output conducts (multimeter continuity). If it's on when idle and off during the pulse, rebuild with `OPTO_ACTIVE_HIGH=0`. Repeat for lanes 2–8, then try two at once (`pulse 1 2000`, `pulse 8 2000`).
 
-**N64 (port 4, current Altra64 test build from `n64/README.md`)**
+**N64 (port 4, Altra64 frame build from RetroAutomation `n64/README.md`; steps 5–8 passed 19 Dec 2026)**
 
 5. Wire the cut cable (table above), plug into **port 4**. N64 off → `status` `n64:off`, `press n64 A` → `err console off`. On → `n64:on`.
-6. On the file list: `press n64 L R Z x=127 y=-128 ms=5000` → the raw stick display shows `P4 X: 127 Y: -128`; also `x=-128 y=127`. Proves the poll reply and answers the open stick-range question.
-7. `press n64 L R Z A ms=1000` → boots game 1 (existing button table): a blind launch end to end. After release, the game ignores port 4.
-8. Rumble ack: needs the Altra64 frame decoder + rumble write (not written yet); then `rumble=n64:` goes up after a launch frame.
+6. On the file list: `raw n64 AF200020 ms=5000` (ping) → Altra64's debug box shows `MC` and `cmd2 … ping acked`, `rumble=n64:` goes up once (by 3) for the whole hold, and `n64io` shows `poll` = `tx` with `line:hi` afterwards. Proves the poll reply, the frame decoder and the ack.
+7. `raw n64 6F1A0210 ms=15000` (launch line 2, toggle 1; other lines: RetroAutomation §6) → ack within ~0.5 s, then `release n64` → the game boots and sees an empty port 4. Line 1000 (`CF12E813`) acks in ~1.5 s (the menu reads `launch.idx` line by line).
+8. Refusals: one CRC bit flipped (`raw n64 8F1E2510`) → debug box `M-` / `no frame`; a missing line (`raw n64 2F05A01F` = line 4000) → `no line 4000 in launch.idx`. Neither changes `rumble=`.
 9. Reset: opto lane 1 across the N64 reset switch, `pulse 1 200` → resets. Blocked until the dead reset switch is diagnosed (RetroAutomation §9).
 
 **PS2 (port 2, stock OPL is fine for these)**
@@ -176,5 +176,5 @@ If a port shows nothing: check the UART log and ground, and probe the data pin w
 
 ## Next
 
-1. Altra64: decode the §6 frame on port 4 and write the rumble ack; then the same for OPL (port 2, motor ack) and openMenu (port D, vibration ack).
+1. ~~Altra64: decode the §6 frame on port 4 and write the rumble ack~~ (done 19 Dec 2026); the same for OPL (port 2, motor ack) and openMenu (port D, vibration ack).
 2. Hardware test results back into this README.

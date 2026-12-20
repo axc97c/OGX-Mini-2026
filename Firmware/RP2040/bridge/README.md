@@ -85,7 +85,7 @@ GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 10
 | GP10 / GP11 | Dreamcast SDCKA / SDCKB (port D, must be consecutive) | 1 / 5 | DC, 4-pin: A, B, 5 V sense, GND |
 | GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 22 kΩ to GND (divider, ~3.4 V; 20 kΩ also fine) | 2 (5 V), GND = 3 | DC |
 | GP13 | OG Xbox power-sense: a 5 V rail live only while running → 10 kΩ → GP13, 22 kΩ to GND (as DC) | TRS ring at the Xbox, GND = sleeve | Xbox, 5-pin: 5 V sense, GND, (empty), button E, button C |
-| GP16–GP22, GP26 | Opto lanes 1–8: 1 N64 reset, 2 PS2 power, 3 OG Xbox power (output terminals wired on to the Xbox 5-pin), 4–8 spare | | Opto, 9-pin: lanes 1–8, GND |
+| GP16–GP22, GP26 | Opto lanes 1–8: 1 PS2 power (planned), 2 N64 reset, 3 OG Xbox power (output terminals wired on to the Xbox 5-pin), 4–8 spare | | Opto, 9-pin: lanes 1–8, GND |
 | GP14, 15, 27, 28 | Spare | | |
 | VSYS / GND | 5 V in through a Schottky diode, ORed with the dock's USB VBUS by the Pico's own diode | | Power in, screw terminal |
 | VSYS / GND | Out to the Bluetooth wake ESP32, so it runs from either source (470–1000 µF at the ESP32 end) | | ESP32, 2-pin |
@@ -153,7 +153,7 @@ Nothing here writes to a console, SD card or HDD. Don't connect a console until 
 6. On the file list: `raw n64 AF200020 ms=5000` (ping) → Altra64's debug box shows `MC` and `cmd2 … ping acked`, `rumble=n64:` goes up once (by 3) for the whole hold, and `n64io` shows `poll` = `tx` with `line:hi` afterwards. Proves the poll reply, the frame decoder and the ack.
 7. `raw n64 6F1A0210 ms=15000` (launch line 2, toggle 1; other lines: RetroAutomation §6) → ack within ~0.5 s, then `release n64` → the game boots and sees an empty port 4. Line 1000 (`CF12E813`) acks in ~1.5 s (the menu reads `launch.idx` line by line).
 8. Refusals: one CRC bit flipped (`raw n64 8F1E2510`) → debug box `M-` / `no frame`; a missing line (`raw n64 2F05A01F` = line 4000) → `no line 4000 in launch.idx`. Neither changes `rumble=`.
-9. Reset: opto lane 1 across the N64 reset switch, `pulse 1 200` → resets. Blocked until the dead reset switch is diagnosed (RetroAutomation §9).
+9. Reset: opto lane 2 across the N64 reset switch, `pulse 2 200` → resets. ✅ 20 Dec 2026, after adding a 1 kΩ in parallel with the lane's 3 kΩ input resistor: the HY-M158 board doesn't switch from 3.3 V as built (RetroAutomation §6).
 
 **PS2 (port 2, stock OPL is fine for these)**
 

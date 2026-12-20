@@ -85,7 +85,7 @@ GP23/24/25/29 belong to the Wi-Fi chip. Power-sense inputs need an **external 10
 | GP10 / GP11 | Dreamcast SDCKA / SDCKB (port D, must be consecutive) | 1 / 5 | DC, 4-pin: A, B, 5 V sense, GND |
 | GP12 | DC power-sense: 5 V → 10 kΩ → GP12, 22 kΩ to GND (divider, ~3.4 V; 20 kΩ also fine) | 2 (5 V), GND = 3 | DC |
 | GP13 | OG Xbox power-sense: a 5 V rail live only while running → 10 kΩ → GP13, 22 kΩ to GND (as DC) | TRS ring at the Xbox, GND = sleeve | Xbox, 5-pin: 5 V sense, GND, (empty), button E, button C |
-| GP16–GP22, GP26 | Opto lanes 1–8: 1 PS2 power (planned), 2 N64 reset, 3 OG Xbox power (output terminals wired on to the Xbox 5-pin), 4–8 spare | | Opto, 9-pin: lanes 1–8, GND |
+| GP16–GP22, GP26 | Opto lanes 1–8 in this order: 1 OG Xbox power (GP16; output terminals wired on to the Xbox 5-pin), 2 N64 reset (GP17), 3–7 spare, 8 PS2 power (GP26; 500 ms toggles on and standby) | | Opto, 9-pin: lanes 1–8, GND |
 | GP14, 15, 27, 28 | Spare | | |
 | VSYS / GND | 5 V in through a Schottky diode, ORed with the dock's USB VBUS by the Pico's own diode | | Power in, screw terminal |
 | VSYS / GND | Out to the Bluetooth wake ESP32, so it runs from either source (470–1000 µF at the ESP32 end) | | ESP32, 2-pin |
